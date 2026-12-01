@@ -40,9 +40,8 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   motocross annual-pass app: 179 files of React, Express, Prisma and SCSS across `web/`
   and `server/`, opening on `web/src/App.tsx`. It is the project's actual code, not a
   fixture, so the explorer, the search panel, `Ctrl+P`, Source Control and the chat all
-  have something worth pointing at. The bundled **Flowboard** board (a React + Redux
-  Toolkit Kanban app) stands in while the starter loads, and stays if it is missing.
-  See **The starter project** below for how both are stored.
+  have something worth pointing at. CodeChat opens on a blank window by default —
+  no project preloaded — so `Open Folder` is how you put real files in front of it.
 - **Folders** — **New Folder…** (the explorer's folder button, or `Ctrl+Alt+F`) makes a
   directory, nested paths included (`src/a/b/c` creates all three), and refuses a path
   that is already a file. A new folder shows up in the explorer **while it is still
@@ -107,13 +106,13 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   - **New file** from a code block,
   - highlight code and press `Ctrl+L` (or **+ Selection**) to attach that exact
     chunk as pinned context for your next message,
-  - read the **context meter** at the top of the composer: two switches that
-    state their own cost (`Whole file · App.tsx`, `Selection · 8 lines`), a
-    segmented bar showing every source going into the next request (file,
-    selection, pinned chunk) and a legend giving each one's exact size against
-    the cap, so you can see what the model is actually being told before you
-    hit send. A switch that is on with nothing to send says so; one that a
-    pinned chunk is standing in for is dimmed and says `pinned instead`,
+  - read the **context meter** at the top of the composer: a segmented bar
+    showing every source going into the next request (active file, live
+    selection, or the pinned chunk standing in for it) and a legend giving
+    each one's exact character count, plus the total against the cap, so you
+    can see what the model is actually being told before you hit send. The
+    whole file and the live selection are always sent, so nothing here is a
+    switch; a message with nothing to attach says so.
   - pick a **thinking level** (Off / Low / Medium / High) next to the composer,
     sent to OpenRouter as a reasoning effort; the reasoning it produces streams
     into a collapsible panel above the answer. Left at **Off**, no reasoning
@@ -142,12 +141,13 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   is a double tap rather than a zoom gesture. Panning and pinching the page still work,
   which a `user-scalable=no` viewport tag would have taken away.
 
-## The starter project
+## The starter project (legacy — not loaded at boot)
 
-Two in-memory workspaces, one on screen at a time. Neither is ever written back —
-**Open Folder** is how you edit real files.
+CodeChat opens on a blank window by default; a real folder opened (or reopened)
+from the last session is the only workspace that loads. Neither is ever written
+back — **Open Folder** is how you edit real files.
 
-**Moto Pass — the default.** `scripts/build-starter.mjs` walks
+**Moto Pass — no longer the default.** `scripts/build-starter.mjs` walks
 `../moto-pass` (override with `MOTOPASS_ROOT` or a path argument) and writes the
 text source to `public/starter/moto-pass.json`; `src/main.ts` fetches that file at
 boot and swaps it in over Flowboard. It is a static JSON file rather than a `?raw`
@@ -158,7 +158,7 @@ photographs), lockfiles and anything over 300 KB — 179 files, about 1.6 MB, gz
 around a fifth of that. A real folder always wins: if one is open, or reopens from
 the last session, the starter is dropped.
 
-**Flowboard — the bundled fallback.** Lives in the repository as **real files**
+**Flowboard — the bundled fallback, no longer shown at boot.** Lives in the repository as **real files**
 under [`demo/flowboard/`](demo/flowboard) — with their real extensions, so they can
 be read, diffed and linted like any other source. `src/demo.ts` pulls each one in
 as text with Vite's `?raw`, which is why nothing in there is ever executed or
@@ -236,7 +236,7 @@ src/diff.ts         line-diff counts for the +12 −3 gutter
 src/credits-ui.ts   the read-only Credits row in Settings
 src/models.ts       the OpenRouter catalogue: fetch, cache, search, formatting
 src/model-picker.ts the searchable model picker (chat header + Settings)
-src/demo.ts         the fallback starter (Flowboard) as text, via ?raw imports
+src/demo.ts         the unused bundled starter (Flowboard) as text, via ?raw imports
 src/settings.ts     settings catalogue (VS Code core + CodeChat)
 src/settings-ui.ts  settings page renderer, scope filter
 src/settings-json.ts settings.json: serialise, parse, patch by key, Monaco view
@@ -244,9 +244,9 @@ src/workspace.ts    in-memory + File System Access workspace, search, tree
 src/monaco.ts       editor factory, workers, One Dark themes, file icons
 src/markdown.ts     dependency-free markdown renderer
 src/styles.css      One Dark Pro inspired styling
-scripts/build-starter.mjs  writes the Moto Pass starter to public/starter/
-public/starter/moto-pass.json  the default workspace: Moto Pass source, generated
-demo/flowboard/     the fallback starter, as real files (React + RTK Kanban board)
+scripts/build-starter.mjs  writes the Moto Pass starter to public/starter/ (legacy)
+public/starter/moto-pass.json  legacy starter file, no longer fetched at boot
+demo/flowboard/     the legacy fallback starter, as real files (React + RTK Kanban board)
 ```
 
 ## Notes & limitations

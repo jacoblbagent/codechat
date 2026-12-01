@@ -28,8 +28,10 @@ export interface HostInfo {
 export interface HostTree {
   root: string
   name: string
-  files: Array<{ path: string; content: string }>
+  files: Array<{ path: string; content: string; binary?: boolean }>
   skipped: number
+  /** Relative paths of node_modules directories the walk skipped (lazy-load candidates). */
+  skippedDirs?: string[]
 }
 
 /** A file another app linked to, plus the repository that holds it. */
@@ -101,6 +103,19 @@ export async function hostList(dir: string): Promise<{ path: string; parent: str
 /** One request for the whole folder — far quicker than a fetch per file. */
 export async function hostTree(dir: string): Promise<HostTree> {
   return request(`tree?path=${encodeURIComponent(dir)}`)
+}
+
+export interface HostPaths {
+  root: string
+  name: string
+  files: Array<{ path: string; binary?: boolean }>
+  skipped: number
+  truncated: boolean
+}
+
+/** Path-only listing of a tree (no file reads) — used for node_modules. */
+export async function hostPaths(dir: string): Promise<HostPaths> {
+  return request(`paths?path=${encodeURIComponent(dir)}`)
 }
 
 /**

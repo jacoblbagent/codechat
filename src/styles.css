@@ -189,6 +189,26 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   outline-offset: -1px;
 }
 .is-hidden { display: none !important; }
+
+/* Rendered markdown preview tab (covers the editor like the settings pages) */
+.md-preview {
+  position: absolute; inset: 0; z-index: 5;
+  overflow-y: auto; background: var(--bg);
+  padding: 28px 36px 72px;
+}
+.md-preview .md-preview-inner {
+  max-width: 860px; margin: 0 auto;
+  font-size: 13.5px; line-height: 1.65;
+}
+.md-preview .md-preview-inner pre { overflow-x: auto; }
+
+/* Rendered HTML preview tab (covers the editor like the markdown one) */
+.html-preview {
+  position: absolute; inset: 0; z-index: 5;
+  width: 100%; height: 100%; border: 0;
+  background: #ffffff;
+}
+
 .muted { color: var(--fg-dim); }
 
 /* ── Title bar ─────────────────────────────────────────────── */

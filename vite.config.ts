@@ -10,6 +10,11 @@ export default defineConfig({
   // Dev-only bridge to this machine's filesystem, so folders here can be
   // opened by path (and over Tailscale, where the picker browses the client).
   plugins: [hostFs()],
+  // Pre-bundle Monaco in dev: the raw ESM graph is ~170 modules / ~30MB and
+  // every one paid a Vite transform + round trip on each cold boot.
+  optimizeDeps: {
+    include: ['monaco-editor'],
+  },
   build: {
     target: 'es2022',
     sourcemap: true,

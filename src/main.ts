@@ -1,5 +1,6 @@
-import { ChatPanel } from './chat'
+import type { ChatPanel } from './chat'
 import { copyText } from './clipboard'
+import { renderMarkdown } from './markdown'
 import { DEFAULT_MODEL, type ReasoningEffort } from './deepseek'
 import {
   defineTheme,
@@ -31,6 +32,7 @@ import {
   hostInfo,
   hostList,
   hostOpenFile,
+  hostPaths,
   hostRootOf,
   hostTree,
   joinPath,
@@ -124,7 +126,7 @@ function scheduleAutoSave(): void {
  * demo workspace has no files to write, so this is a no-op there.
  */
 async function runAutoSave(): Promise<void> {
-  const path = activePath
+  const path = activePath ? previewSource(activePath) : null
   if (!workspace.isRealDirectory || !path) return
   const file = workspace.get(path)
   const model = editor.getModel()
@@ -218,6 +220,8 @@ const els = {
   tabs: $('tabs'),
   editorHost: $('editor'),
   welcome: $('welcome'),
+  mdPreview: $('md-preview'),
+  htmlPreview: $<HTMLIFrameElement>('html-preview'),
   wsName: $('ws-name'),
   searchInput: $<HTMLInputElement>('search-input'),
   searchResults: $('search-results'),
@@ -255,6 +259,21 @@ const ui = loadUi()
 
 let openTabs: string[] = []
 let activePath: string | null = null
+/* Preview tabs share the tab strip with files under a prefixed id, so ordering,
+   closing and session logic all work on one list. The prefixes never collide
+   with a real path (a file literally named "mdview:…" cannot exist on disk
+   through the picker, and worst case it renders as plain text). */
+const PREVIEW_PREFIX = 'mdview:'
+const HTML_PREVIEW_PREFIX = 'htmlview:'
+const isPreviewId = (id: string): boolean => id.startsWith(PREVIEW_PREFIX) || id.startsWith(HTML_PREVIEW_PREFIX)
+const isHtmlPreviewId = (id: string): boolean => id.startsWith(HTML_PREVIEW_PREFIX)
+const previewSource = (id: string): string => {
+  if (id.startsWith(PREVIEW_PREFIX)) return id.slice(PREVIEW_PREFIX.length)
+  if (id.startsWith(HTML_PREVIEW_PREFIX)) return id.slice(HTML_PREVIEW_PREFIX.length)
+  return id
+}
+const isMarkdownPath = (p: string): boolean => /\.(md|markdown|mdown|mkd|mdx)$/i.test(p)
+const isHtmlPath = (p: string): boolean => /\.(html?|xhtml)$/i.test(p)
 const models = new Map<string, monaco.editor.ITextModel>()
 
 /* ══════════════════════════════════════════════════════════════
@@ -412,7 +431,7 @@ monaco.editor.onDidChangeMarkers((uris) => {
 })
 
 function currentModelPath(): string | null {
-  return activePath
+  return activePath && isPreviewId(activePath) ? previewSource(activePath) : activePath
 }
 
 function modelFor(path: string, content: string): monaco.editor.ITextModel {
@@ -883,8 +902,8 @@ document.getElementById('btn-scm-save-all')?.addEventListener('click', () => {
  * Remembering the folder handle is not enough on its own: it would restore a
  * tree with nothing open in it. The open tabs and the active file are recorded
  * alongside, keyed by folder name, so a reload (or a rebuild) puts the same
- * files back in front of you. The demo workspace has its own fixed starter
- * file, so only a real folder is recorded.
+ * files back in front of you. The blank default has nothing to record, so only
+ * a real folder is recorded.
  */
 const SESSION_KEY = 'codechat.session.v1'
 
@@ -896,7 +915,11 @@ interface Session {
 
 function saveSession(): void {
   if (!workspace.isRealDirectory) return
-  const session: Session = { root: workspace.rootName, tabs: openTabs, active: activePath }
+  const session: Session = {
+    root: workspace.rootName,
+    tabs: openTabs.filter((t) => !isPreviewId(t)),
+    active: activePath && !isPreviewId(activePath) ? activePath : null,
+  }
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session))
   } catch {
@@ -936,6 +959,9 @@ function scheduleSaveSession(): void {
    Tabs
    ══════════════════════════════════════════════════════════════ */
 
+/** Paths whose lazy (node_modules) content is being fetched right now. */
+const lazyLoading = new Set<string>()
+
 function openFile(path: string, keepFocus = false, revealInTree = true): void {
   // Opening a file always leaves the settings overlays — and on a narrow
   // screen it dismisses the drawer they were tapped from, or the editor it
@@ -943,9 +969,20 @@ function openFile(path: string, keepFocus = false, revealInTree = true): void {
   closeSettings()
   settingsJson?.close()
   closeDrawers()
+  hidePreviews()
   const file = workspace.get(path)
   if (!file) {
     toast(`No such file: ${path}`, 'err')
+    return
+  }
+  if (file.lazy) {
+    // Listed in the tree, never read — pull the content on first open.
+    if (lazyLoading.has(path)) return
+    lazyLoading.add(path)
+    workspace.ensureLoaded(path)
+      .catch((err) => toast(`Could not read ${path}: ${(err as Error).message}`, 'err'))
+      .finally(() => lazyLoading.delete(path))
+      .then(() => openFile(path, keepFocus, revealInTree))
     return
   }
   if (file.binary) {
@@ -971,7 +1008,7 @@ function openFile(path: string, keepFocus = false, revealInTree = true): void {
 
   renderTabs()
   renderTree()
-  chat.setActiveFile()
+  chat?.setActiveFile()
   if (!keepFocus) editor.focus()
   // On a narrow screen get the drawer out of the way of the file just opened.
   if (isNarrow()) setSidebarOpen(false)
@@ -980,65 +1017,225 @@ function openFile(path: string, keepFocus = false, revealInTree = true): void {
 function closeTab(path: string): void {
   const idx = openTabs.indexOf(path)
   if (idx < 0) return
-  if (workspace.isDirty(path)) {
+  const preview = isPreviewId(path)
+  if (!preview && workspace.isDirty(path)) {
     const file = workspace.get(path)
     if (file) file.content = file.original // discard the buffer
   }
   openTabs.splice(idx, 1)
-  const model = models.get(path)
-  if (model && !model.isDisposed()) model.dispose()
-  models.delete(path)
+  if (!preview) {
+    const model = models.get(path)
+    if (model && !model.isDisposed()) model.dispose()
+    models.delete(path)
+    // A live preview of the closed file goes with it when the file tab closes? No —
+    // closing the source keeps the preview honest instead: it re-reads the file.
+  } else if (activePath === path) {
+    hidePreviews()
+  }
 
   if (activePath === path) {
     const next = openTabs[idx] ?? openTabs[idx - 1] ?? null
     activePath = null
-    if (next) openFile(next, true)
+    if (next) activateTab(next, true)
     else {
       editor.setModel(null)
+      hidePreviews()
       els.welcome.classList.remove('is-hidden')
-      chat.setActiveFile()
+      chat?.setActiveFile()
     }
   }
   renderTabs()
   renderTree()
 }
 
+/* ── Markdown preview tab ─────────────────────────────────────
+   A read-only rendered view of a .md file in the tab strip. The content is
+   re-rendered from the workspace on every renderTabs pass, so edits to the
+   source are reflected live. Code-block chrome is trimmed to just Copy. */
+let previewBlocks: string[] = []
+let previewRenderedFor: string | null = null
+let previewRenderedContent: string | null = null
+
+function refreshMarkdownPreview(force = false): void {
+  const id = activePath
+  if (!id || !isPreviewId(id)) return
+  const src = previewSource(id)
+  const content = workspace.get(src)?.content ?? ''
+  if (!force && previewRenderedFor === src && previewRenderedContent === content) return
+  const { html, blocks } = renderMarkdown(content)
+  previewBlocks = blocks
+  els.mdPreview.innerHTML = `<div class="msg-body md-preview-inner">${html}</div>`
+  // The chat renderer's Insert/Replace/New-file actions make no sense here.
+  els.mdPreview.querySelectorAll('.cb-btn').forEach((btn) => {
+    if (btn.getAttribute('data-act') !== 'copy') btn.remove()
+  })
+  previewRenderedFor = src
+  previewRenderedContent = content
+}
+
+function hideMarkdownPreview(): void {
+  els.mdPreview.classList.add('is-hidden')
+  previewRenderedFor = null
+  previewRenderedContent = null
+}
+
+let htmlRenderedFor: string | null = null
+let htmlRenderedContent: string | null = null
+let htmlPreviewUrl: string | null = null
+
+/**
+ * Render the HTML file in a sandboxed iframe via a blob: URL — a blob base is
+ * far more portable than srcdoc across browsers (which is what a blank pane
+ * is made of when srcdoc silently fails), and the sandbox keeps the file's own
+ * scripts from reaching the IDE (no allow-same-origin, no DOM access).
+ * Relative assets (./page.css) still do not resolve against a blob: base —
+ * inline everything into the single file for a faithful preview.
+ */
+function refreshHtmlPreview(force = false): void {
+  const id = activePath
+  if (!id || !isHtmlPreviewId(id)) return
+  const src = previewSource(id)
+  const content = workspace.get(src)?.content ?? ''
+  if (!force && htmlRenderedFor === src && htmlRenderedContent === content) return
+  const html = content.trim()
+    ? content
+    : `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:24px;background:#fafafa;color:#333;font:14px system-ui"><p><strong>${escapeHtml(src)}</strong> is empty or unavailable.</p></body></html>`
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+  if (htmlPreviewUrl) URL.revokeObjectURL(htmlPreviewUrl)
+  htmlPreviewUrl = url
+  els.htmlPreview.src = url
+  htmlRenderedFor = src
+  htmlRenderedContent = content
+}
+
+function hideHtmlPreview(): void {
+  els.htmlPreview.classList.add('is-hidden')
+  if (htmlPreviewUrl) {
+    URL.revokeObjectURL(htmlPreviewUrl)
+    htmlPreviewUrl = null
+  }
+  els.htmlPreview.removeAttribute('src')
+  htmlRenderedFor = null
+  htmlRenderedContent = null
+}
+
+/** Hide whichever preview the active tab is showing. */
+function hidePreviews(): void {
+  hideMarkdownPreview()
+  hideHtmlPreview()
+}
+
+/** Refresh the active preview — the tab strip calls this on every keystroke. */
+function refreshPreviewActive(force = false): void {
+  if (activePath && isHtmlPreviewId(activePath)) refreshHtmlPreview(force)
+  else refreshMarkdownPreview(force)
+}
+
+function openMarkdownPreview(src: string): void {
+  closeSettings()
+  settingsJson?.close()
+  closeDrawers()
+  hidePreviews()
+  const id = PREVIEW_PREFIX + src
+  if (!openTabs.includes(id)) {
+    const srcIdx = openTabs.indexOf(src)
+    openTabs.splice(srcIdx < 0 ? openTabs.length : srcIdx + 1, 0, id)
+  }
+  activePath = id
+  els.welcome.classList.add('is-hidden')
+  els.mdPreview.classList.remove('is-hidden')
+  workspace.reveal(src)
+  els.sbLang.textContent = 'Markdown Preview'
+  els.sbIndent.textContent = ''
+  refreshMarkdownPreview(true)
+  renderTabs()
+  renderTree()
+  chat?.setActiveFile()
+  if (isNarrow()) setSidebarOpen(false)
+}
+
+function openHtmlPreview(src: string): void {
+  closeSettings()
+  settingsJson?.close()
+  closeDrawers()
+  hidePreviews()
+  const id = HTML_PREVIEW_PREFIX + src
+  if (!openTabs.includes(id)) {
+    const srcIdx = openTabs.indexOf(src)
+    openTabs.splice(srcIdx < 0 ? openTabs.length : srcIdx + 1, 0, id)
+  }
+  activePath = id
+  els.welcome.classList.add('is-hidden')
+  els.htmlPreview.classList.remove('is-hidden')
+  workspace.reveal(src)
+  els.sbLang.textContent = 'Browser Preview'
+  els.sbIndent.textContent = ''
+  refreshHtmlPreview(true)
+  renderTabs()
+  renderTree()
+  chat?.setActiveFile()
+  if (isNarrow()) setSidebarOpen(false)
+}
+
+/** Open whatever a tab id points at — used where the two tab kinds are interchangeable. */
+function activateTab(id: string, keepFocus = false, revealInTree = true): void {
+  if (isPreviewId(id)) {
+    if (isHtmlPreviewId(id)) openHtmlPreview(previewSource(id))
+    else openMarkdownPreview(previewSource(id))
+  } else openFile(id, keepFocus, revealInTree)
+}
+
+els.mdPreview.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('.cb-btn[data-act="copy"]')
+  if (!btn) return
+  const block = btn.closest('.codeblock')
+  const idx = Number(block?.getAttribute('data-block') ?? -1)
+  const code = previewBlocks[idx]
+  if (code == null) return
+  void copyText(code).then((ok) => toast(ok ? 'Code copied' : 'Clipboard unavailable', ok ? 'ok' : 'err'))
+})
+
 function renderTabs(): void {
   els.tabs.innerHTML = ''
-  for (const path of openTabs) {
-    const dirty = workspace.isDirty(path)
+  for (const id of openTabs) {
+    const preview = isPreviewId(id)
+    const src = preview ? previewSource(id) : id
+    const dirty = preview ? false : workspace.isDirty(src)
+    const base = src.split('/').pop()!
+    const previewLabel = isHtmlPreviewId(id) ? 'Browser' : 'Preview'
     const tab = document.createElement('div')
-    tab.className = `tab${path === activePath ? ' is-active' : ''}`
+    tab.className = `tab${id === activePath ? ' is-active' : ''}`
     tab.setAttribute('role', 'tab')
-    tab.title = path
+    tab.title = preview ? `Rendered view of ${src}` : src
     tab.innerHTML =
-      `<span class="tab-ico">${fileIcon(path)}</span>` +
-      `<span class="name">${escapeHtml(path.split('/').pop()!)}${dirty ? ' •' : ''}</span>` +
-      `<span class="close" role="button" aria-label="Close ${escapeHtml(path)}">` +
+      `<span class="tab-ico">${fileIcon(src)}</span>` +
+      `<span class="name">${escapeHtml(preview ? `${base} (${previewLabel})` : base)}${dirty ? ' •' : ''}</span>` +
+      `<span class="close" role="button" aria-label="Close ${escapeHtml(src)}">` +
       `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 4l8 8M12 4l-8 8"/></svg></span>`
 
     tab.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('.close')) {
         e.stopPropagation()
-        closeTab(path)
+        closeTab(id)
         return
       }
-      openFile(path)
+      activateTab(id)
     })
     // Right-click opens the tab's actions instead of the browser's page menu.
     tab.addEventListener('contextmenu', (e) => {
       e.preventDefault()
-      openTabMenu(path, e.clientX, e.clientY)
+      openTabMenu(id, e.clientX, e.clientY)
     })
     // Middle click closes, like every other tab bar.
     tab.addEventListener('auxclick', (e) => {
       if (e.button === 1) {
         e.preventDefault()
-        closeTab(path)
+        closeTab(id)
       }
     })
     els.tabs.appendChild(tab)
   }
+  if (activePath && isPreviewId(activePath)) refreshPreviewActive()
   scheduleSaveSession()
 }
 
@@ -1086,11 +1283,29 @@ function copyToClipboard(text: string, message: string): void {
 /** Close every tab but one — the menu's tab, or all of them when null. */
 function closeTabsExcept(keep: string | null): void {
   for (const path of [...openTabs]) if (path !== keep) closeTab(path)
-  if (keep && openTabs.includes(keep)) openFile(keep)
+  if (keep && openTabs.includes(keep)) activateTab(keep)
 }
 
 function tabMenuEntries(path: string): MenuEntry[] {
+  if (isPreviewId(path)) {
+    const src = previewSource(path)
+    const absolute = absolutePathFor(src)
+    return [
+      { label: 'Close', shortcut: 'Ctrl+W', run: () => closeTab(path) },
+      { label: 'Close Others', disabled: openTabs.length < 2, run: () => closeTabsExcept(path) },
+      { label: 'Close All', run: () => closeTabsExcept(null) },
+      { sep: true },
+      { label: 'Open Source', run: () => openFile(src) },
+      { sep: true },
+      {
+        label: 'Copy Path',
+        title: absolute,
+        run: () => copyToClipboard(absolute, `Copied ${absolute}`),
+      },
+    ]
+  }
   const absolute = absolutePathFor(path)
+  const previewOpen = openTabs.includes(PREVIEW_PREFIX + path)
   return [
     { label: 'Close', shortcut: 'Ctrl+W', run: () => closeTab(path) },
     { label: 'Close Others', disabled: openTabs.length < 2, run: () => closeTabsExcept(path) },
@@ -1102,6 +1317,26 @@ function tabMenuEntries(path: string): MenuEntry[] {
       disabled: !workspace.isDirty(path),
       run: () => saveFromMenu(path),
     },
+    ...(isMarkdownPath(path)
+      ? [
+          { sep: true } as const,
+          {
+            label: previewOpen ? 'Show Markdown Preview' : 'Render Markdown',
+            title: `Open a rendered view of ${path} in a new tab`,
+            run: () => openMarkdownPreview(path),
+          },
+        ]
+      : []),
+    ...(isHtmlPath(path)
+      ? [
+          { sep: true } as const,
+          {
+            label: 'Show in Browser',
+            title: `Render ${path} in a browser preview tab`,
+            run: () => openHtmlPreview(path),
+          },
+        ]
+      : []),
     { sep: true },
     {
       label: 'Copy Path',
@@ -1256,6 +1491,7 @@ function deleteFromMenu(path: string): void {
         // The workspace emits on delete, but the tab list is ours to fix: a
         // closed tab also disposes its Monaco model.
         closeTab(path)
+        closeTab(PREVIEW_PREFIX + path)
         renderTabs()
         renderTree()
         renderScm()
@@ -1766,21 +2002,30 @@ els.quickInput.addEventListener('keydown', (e) => {
   }
 })
 
-els.quickOpen.addEventListener('click', (e) => {
-  if (e.target === els.quickOpen) closeQuickOpen()
+// Close on overlay click only when the whole gesture starts and ends on the
+// overlay itself — clicking inside the modal and releasing over the overlay
+// must not dismiss it.
+let overlayDownOnOverlay = false
+els.quickOpen.addEventListener('mousedown', (e) => {
+  overlayDownOnOverlay = e.target === els.quickOpen
+})
+els.quickOpen.addEventListener('mouseup', (e) => {
+  if (e.target === els.quickOpen && overlayDownOnOverlay) closeQuickOpen()
+  overlayDownOnOverlay = false
 })
 
 /* ══════════════════════════════════════════════════════════════
    Chat panel wiring
    ══════════════════════════════════════════════════════════════ */
 
-let chat: ChatPanel
+let chat: ChatPanel | null = null
 
 function chatContext() {
-  const path = activePath
+  const path = currentModelPath()
+  const previewing = !!activePath && isPreviewId(activePath)
   const file = path ? workspace.get(path) : undefined
-  const model = editor.getModel()
-  const sel = editor.getSelection()
+  const model = previewing ? null : editor.getModel()
+  const sel = model ? editor.getSelection() : null
   return {
     path,
     language: path ? languageFor(path) : 'plaintext',
@@ -1822,6 +2067,10 @@ function insertCode(code: string): void {
  * until Ctrl+S.
  */
 function applyToActiveFile(code: string): void {
+  if (activePath && isPreviewId(activePath)) {
+    toast('Viewing a preview — switch to the source file to apply changes', 'err')
+    return
+  }
   const path = activePath
   const model = editor.getModel()
   if (!path || !model) {
@@ -1877,7 +2126,8 @@ const EXT_FOR_LANG: Record<string, string> = {
 
 function createFileFromCode(code: string, lang: string): void {
   const ext = EXT_FOR_LANG[lang.toLowerCase()] ?? 'txt'
-  const dir = activePath?.includes('/') ? `${activePath.slice(0, activePath.lastIndexOf('/'))}/` : ''
+  const cur = activePath ? previewSource(activePath) : null
+  const dir = cur?.includes('/') ? `${cur.slice(0, cur.lastIndexOf('/'))}/` : ''
   const suggestion = `${dir}snippet.${ext}`
   const name = window.prompt('New file path', suggestion)
   if (!name) return
@@ -1962,19 +2212,25 @@ function modelPickerDeps(): ConstructorParameters<typeof ModelPicker>[1] {
   }
 }
 
-chat = new ChatPanel({
-  getContext: chatContext,
-  getConfig: () => ({
-    apiKey: settings.apiKey,
-    model: settings.model,
-    reasoning: settings.reasoning,
-    maxContextChars: coreNumber('codechat.maxContextChars', 24000),
-  }),
-  insertCode,
-  applyToActiveFile,
-  createFileFromCode,
-  toast,
-  openSettings,
+// Chat loads on demand so its module graph stays out of the boot
+// path; every use below guards on `chat` being ready.
+void import('./chat').then(({ ChatPanel }) => {
+  chat = new ChatPanel({
+    getContext: chatContext,
+    getConfig: () => ({
+      apiKey: settings.apiKey,
+      model: settings.model,
+      reasoning: settings.reasoning,
+      maxContextChars: coreNumber('codechat.maxContextChars', 24000),
+    }),
+    insertCode,
+    applyToActiveFile,
+    createFileFromCode,
+    toast,
+    openSettings,
+  })
+  chat.setActiveFile()
+  chat.refreshContextViz()
 })
 
 const modelBtn = document.getElementById('btn-model')
@@ -2108,7 +2364,7 @@ function toggleChatPanel(): void {
   if (isNarrow()) {
     const open = !els.body.classList.contains('chat-open')
     setChatOpen(open)
-    if (open) chat.focus()
+    if (open) chat?.focus()
     return
   }
   setChatCollapsed(!ui.chatCollapsed)
@@ -2182,11 +2438,11 @@ els.sbAi.addEventListener('click', () => {
   if (isNarrow()) {
     const open = !els.body.classList.contains('chat-open')
     setChatOpen(open)
-    if (open) chat.focus()
+    if (open) chat?.focus()
     return
   }
   if (ui.chatCollapsed) setChatCollapsed(false)
-  else chat.focus()
+  else chat?.focus()
 })
 
 els.scrim.addEventListener('click', closeDrawers)
@@ -2351,7 +2607,7 @@ function applyDirectory(opened: number, skipped: number, session: Session | null
   activePath = null
   editor.setModel(null)
   els.welcome.classList.remove('is-hidden')
-  chat.setActiveFile()
+  chat?.setActiveFile()
   renderTabs()
   renderTree()
   toast(`Opened ${workspace.rootName} — ${opened} files${skipped ? `, ${skipped} skipped` : ''}`, 'ok')
@@ -2411,83 +2667,6 @@ async function reopenDirectory(handle: FileSystemDirectoryHandle): Promise<void>
     await clearLastDirectory()
     toast(`Could not reopen ${handle.name}: ${(err as Error).message}`, 'err')
   }
-}
-
-/**
- * The starter project — the Moto Pass source — lives as one static JSON file
- * rather than a `?raw` import (see `scripts/build-starter.mjs`): the project is
- * ~180 files and runs to a megabyte and a half, so importing it would put the
- * whole tree in the IDE's own bundle, and copying it under `demo/` would fork a
- * repository that changes daily. `npm run starter` rebuilds the file from
- * `../moto-pass`.
- *
- * Flowboard, the bundled demo, is already on screen when this resolves, so a
- * slow or missing file simply leaves that in place. A real directory always
- * wins: it either opened before this finished, or it opens afterwards through
- * `applyDirectory`, which replaces whatever is here.
- */
-const STARTER_URL = `${import.meta.env.BASE_URL}starter/moto-pass.json`
-/** The file the starter opens on: the app's route table and page switch. The
-    Moto Pass tree renamed `web/` to `client/`; the JSON is regenerated from that
-    repo, so this path has to follow it or the starter opens an arbitrary file. */
-const STARTER_ENTRY = 'client/src/App.tsx'
-
-async function loadStarterProject(): Promise<void> {
-  try {
-    const res = await fetch(STARTER_URL)
-    if (!res.ok) return
-    const data = (await res.json()) as {
-      name?: string
-      files?: Array<{ path: string; content: string }>
-    }
-    if (!data.files?.length) return
-    if (workspace.isRealDirectory) return
-
-    workspace.loadFiles(data.name || 'moto-pass', data.files)
-    // Same reset `applyDirectory` performs, minus the session restore: the
-    // starter is a read-through, and its tabs are not remembered.
-    openTabs = []
-    activePath = null
-    editor.setModel(null)
-    els.welcome.classList.remove('is-hidden')
-    chat.setActiveFile()
-    renderTree()
-    renderTabs()
-
-    const entry = workspace.get(STARTER_ENTRY) ? STARTER_ENTRY : workspace.paths()[0]
-    if (entry) openFile(entry, true, false)
-  } catch {
-    /* No starter on this host — the bundled demo stands. */
-  }
-}
-
-/**
- * Put the folder from the last session back, when the browser allows it.
- *
- * A granted handle is reopened on the spot, with no prompt and no picker — that
- * is the case that makes a rebuild or a dev-server reload feel like it never
- * happened. A handle that has slipped back to 'prompt' cannot be reopened
- * without a click, so it is offered as a toast button instead; a refused one is
- * forgotten, and the built-in demo workspace stands as the fallback.
- */
-async function restoreLastFolder(): Promise<void> {
-  if (!Workspace.canOpenDirectory()) return
-  const handle = await loadLastDirectory()
-  if (!handle) return
-
-  const permission = await Workspace.permission(handle)
-  if (permission === 'denied') {
-    await clearLastDirectory()
-    return
-  }
-  if (permission === 'prompt') {
-    toast(`Last folder: ${handle.name}`, 'info', 12000, {
-      label: 'Reopen',
-      onClick: () => void reopenDirectory(handle),
-    })
-    return
-  }
-  await reopenDirectory(handle)
 }
 
 /** Reopen the folder this browser last held, asking for permission if it lapsed. */
@@ -2604,9 +2783,28 @@ async function loadHostTree(path: string): Promise<{ opened: number; skipped: nu
   const files = tree.files.map((file) => ({
     path: file.path,
     content: file.content,
+    binary: file.binary,
     handle: hostFileHandle(joinPath(tree.root, file.path)),
   }))
   const result = workspace.openRealFiles(tree.name, hostDirectoryHandle(tree.root), files, tree.skipped)
+  // Every node_modules the walk skipped is listed but not read — thousands of
+  // paths each, content on demand.
+  for (const dir of tree.skippedDirs ?? []) {
+    try {
+      const nm = await hostPaths(joinPath(tree.root, dir))
+      if (!nm.files.length) continue
+      workspace.addLazyFiles(
+        `${dir}/`,
+        nm.files.map((f) => ({
+          path: f.path,
+          binary: f.binary,
+          handle: hostFileHandle(joinPath(joinPath(tree.root, dir), f.path)),
+        })),
+      )
+    } catch {
+      /* unreadable node_modules — the tree just lacks that one */
+    }
+  }
   rememberHostPath(tree.root)
   return result
 }
@@ -2685,8 +2883,8 @@ async function restoreHostFolder(): Promise<boolean> {
  * without the tree collapsing or an unsaved buffer being thrown away.
  *
  * The source follows the workspace: the host folder behind the dev-server
- * bridge, the browser's own directory handle, or the starter project (the only
- * in-memory workspace with something to re-read).
+ * bridge or the browser's own directory handle. A blank default has nothing
+ * to re-read.
  */
 async function readWorkspaceSource(): Promise<RefreshStats | null> {
   if (workspace.isRealDirectory) {
@@ -2699,6 +2897,7 @@ async function readWorkspaceSource(): Promise<RefreshStats | null> {
         tree.files.map((file) => ({
           path: file.path,
           content: file.content,
+          binary: file.binary,
           handle: hostFileHandle(joinPath(tree.root, file.path)),
         })),
         tree.skipped,
@@ -2709,24 +2908,9 @@ async function readWorkspaceSource(): Promise<RefreshStats | null> {
     return stats
   }
 
-  // In-memory workspace — the starter, or the bundled demo when it is missing.
-  const res = await fetch(STARTER_URL, { cache: 'no-store' })
-  if (!res.ok) {
-    toast('Nothing to refresh — this workspace has no source behind it', 'info')
-    return null
-  }
-  const data = (await res.json()) as {
-    name?: string
-    files?: Array<{ path: string; content: string }>
-  }
-  if (!data.files?.length) {
-    toast('Nothing to refresh — this workspace has no source behind it', 'info')
-    return null
-  }
-  if (workspace.isRealDirectory) return null
-  return workspace.applyRefresh(
-    data.files.map((file) => ({ path: file.path, content: file.content })),
-  )
+  // In-memory workspace — no source behind it to re-read.
+  toast('Nothing to refresh — this workspace has no source behind it', 'info')
+  return null
 }
 
 /**
@@ -2737,7 +2921,8 @@ async function readWorkspaceSource(): Promise<RefreshStats | null> {
 function showRefreshed(stats: RefreshStats): void {
   const surviving: string[] = []
   for (const path of openTabs) {
-    if (workspace.get(path)) {
+    const known = isPreviewId(path) ? workspace.get(previewSource(path)) : workspace.get(path)
+    if (known) {
       surviving.push(path)
       continue
     }
@@ -2747,8 +2932,11 @@ function showRefreshed(stats: RefreshStats): void {
   }
   openTabs = surviving
 
-  if (activePath && !workspace.get(activePath)) {
+  const activeGone =
+    activePath && !(isPreviewId(activePath) ? workspace.get(previewSource(activePath)) : workspace.get(activePath))
+  if (activeGone) {
     activePath = null
+    hidePreviews()
     editor.setModel(null)
     els.welcome.classList.remove('is-hidden')
   }
@@ -2756,6 +2944,7 @@ function showRefreshed(stats: RefreshStats): void {
   // A file with unsaved edits was left alone by the workspace, so its model is
   // already right; every other open buffer has to be told the new text.
   for (const path of openTabs) {
+    if (isPreviewId(path)) continue
     const file = workspace.get(path)
     if (!file || file.binary || workspace.isDirty(path)) continue
     const model = models.get(path)
@@ -2763,19 +2952,22 @@ function showRefreshed(stats: RefreshStats): void {
   }
 
   const target = activePath ?? openTabs[0] ?? null
-  if (target && workspace.get(target)) {
+  const targetOk = target && (isPreviewId(target) ? workspace.get(previewSource(target)) : workspace.get(target))
+  if (target && targetOk) {
     const position = editor.getPosition()
     const scroll = editor.getScrollTop()
-    openFile(target, true, false)
+    activateTab(target, true, false)
     // openFile rebuilds the model handle but not the view: put the cursor back
     // where the reader left it (Monaco clamps to the new length).
-    if (position) editor.setPosition(position)
-    editor.setScrollTop(scroll)
+    if (!isPreviewId(target)) {
+      if (position) editor.setPosition(position)
+      editor.setScrollTop(scroll)
+    }
   }
   renderTree()
   renderTabs()
   renderScm()
-  chat.setActiveFile()
+  chat?.setActiveFile()
 
   const bits: string[] = []
   if (stats.changed) bits.push(`${stats.changed} updated`)
@@ -2934,13 +3126,15 @@ async function saveAll(): Promise<void> {
 
 async function saveActive(): Promise<void> {
   if (!activePath) return
-  if (!editor.getModel()) return
+  const raw = activePath
+  const path = previewSource(raw)
+  if (!isPreviewId(raw) && !editor.getModel()) return
   try {
-    const where = await savePath(activePath)
+    const where = await savePath(path)
     renderTabs()
     renderTree()
     renderScm()
-    toast(where === 'disk' ? `Saved ${activePath} to disk` : `Saved ${activePath} (in-memory workspace)`, 'ok')
+    toast(where === 'disk' ? `Saved ${path} to disk` : `Saved ${path} (in-memory workspace)`, 'ok')
   } catch (err) {
     toast(`Save failed: ${(err as Error).message}`, 'err')
   }
@@ -3029,7 +3223,7 @@ document.addEventListener('click', () => setFileMenuOpen(false))
 
 /** Attach the editor selection to the chat, revealing the panel if needed. */
 function attachSelectionToChat(): void {
-  if (!chat.addSelectionToChat()) return
+  if (!chat?.addSelectionToChat()) return
   if (isNarrow()) setChatOpen(true)
   else if (ui.chatCollapsed) setChatCollapsed(false)
 }
@@ -3135,7 +3329,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (mod && e.shiftKey && e.key.toLowerCase() === 'k') {
     e.preventDefault()
-    chat.newChat()
+    chat?.newChat()
   }
 })
 
@@ -3212,14 +3406,14 @@ function applySetting(def: SettingDef): void {
       void creditsRow?.keyChanged()
       break
     case 'codechat.model':
-      chat.refreshModelBadge()
+      chat?.refreshModelBadge()
       syncModelSurfaces()
       break
     case 'codechat.reasoning':
       els.thinkSelect.value = settings.reasoning
       break
     case 'codechat.maxContextChars':
-      chat.refreshContextViz()
+      chat?.refreshContextViz()
       break
     case 'workbench.colorTheme':
     case 'workbench.sideBarWidth':
@@ -3378,22 +3572,13 @@ workspace.onChange(() => {
 applyUi()
 syncSettingsButton()
 els.thinkSelect.value = settings.reasoning
-workspace.loadDemo()
 renderTree()
 renderTabs()
 setView('explorer')
 
-// Open the first demo file so the editor and chat context are live on load.
-openFile('src/App.tsx', true, false)
-
 if (!settings.apiKey) {
   toast('Add your OpenRouter API key in Settings to start chatting', 'info', 6000)
 }
-
-// The starter project (Moto Pass) is fetched rather than bundled, so it lands a
-// moment after first paint and replaces the demo — unless a real folder is open
-// or reopens, which always wins. See loadStarterProject.
-void loadStarterProject()
 
 // Then, if a real folder was open last time, put it back over it — the starter
 // loads first so the IDE is usable immediately either way. A host-bridge folder
@@ -3413,7 +3598,7 @@ window.addEventListener('resize', () => editor.layout())
 ;(window as any).codechat = {
   workspace,
   editor,
-  chat,
+  get chat() { return chat },
   monaco,
   get settings() {
     return settings

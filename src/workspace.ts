@@ -19,6 +19,8 @@ export interface WsFile {
   /** FileSystemFileHandle when this came from a real directory. */
   handle?: FileSystemFileHandle
   binary?: boolean
+  /** Listed in the tree but never read from disk yet — content loads on first open. */
+  lazy?: boolean
 }
 
 export interface TreeNode {
@@ -43,6 +45,7 @@ export interface RefreshFile {
   content?: string
   handle?: FileSystemFileHandle
   binary?: boolean
+  lazy?: boolean
 }
 
 /** What a refresh moved, for the caller's toast. */
@@ -83,7 +86,7 @@ function isBinaryName(name: string): boolean {
 }
 
 export class Workspace {
-  rootName = DEMO_ROOT_NAME
+  rootName = 'untitled'
   isRealDirectory = false
   files = new Map<string, WsFile>()
   /** The open directory, when there is one, so folders can be created on disk. */
@@ -104,6 +107,8 @@ export class Workspace {
    * without this a folder the user just made would vanish from it.
    */
   private emptyDirs = new Set<string>()
+  /** Roots whose files are tracked loosely (lazy) — refresh must not prune them. */
+  private lazyRoots = new Set<string>()
   private listeners: Array<() => void> = []
 
   /* ── events ───────────────────────────────────────────────── */
@@ -218,11 +223,36 @@ export class Workspace {
     const files: RefreshFile[] = []
     let opened = 0
     let skipped = 0
+    const pending: Array<{ path: string; handle: any }> = []
+    // node_modules is listed but never read: paths + handles only, contents load
+    // on first open via Workspace.ensureLoaded().
+    const walkLazy = async (handle: any, prefix: string): Promise<void> => {
+      try {
+        for await (const entry of handle.values()) {
+          const path = `${prefix}/${entry.name}`
+          if (entry.kind === 'directory') {
+            if (SKIP_DIRS.has(entry.name) && entry.name !== 'node_modules') {
+              skipped++
+              continue
+            }
+            await walkLazy(entry, path)
+          } else {
+            files.push({ path, handle: entry, binary: isBinaryName(entry.name), lazy: true })
+          }
+        }
+      } catch {
+        skipped++
+      }
+    }
     const walk = async (handle: any, prefix: string): Promise<void> => {
       for await (const entry of handle.values()) {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.kind === 'directory') {
           if (SKIP_DIRS.has(entry.name)) {
+            if (entry.name === 'node_modules') {
+              await walkLazy(entry, path)
+              continue
+            }
             skipped++
             continue
           }
@@ -233,29 +263,61 @@ export class Workspace {
             skipped++
             continue
           }
-          try {
-            const file = await entry.getFile()
-            if (file.size > MAX_BYTES) {
-              files.push({ path, handle: entry, binary: true })
-              skipped++
-              continue
-            }
-            const content = await file.text()
-            files.push({ path, content, handle: entry })
-            opened++
-          } catch {
-            skipped++
-          }
+          pending.push({ path, handle: entry })
         }
       }
     }
     await walk(dir, '')
+    // Read the collected files with a small concurrency pool — sequential
+    // awaits made a big folder open one round trip per file.
+    const POOL = 16
+    let i = 0
+    const readOne = async (): Promise<void> => {
+      while (i < pending.length) {
+        const { path, handle } = pending[i++]
+        try {
+          const file = await handle.getFile()
+          if (file.size > MAX_BYTES) {
+            files.push({ path, handle, binary: true })
+            skipped++
+            continue
+          }
+          const content = await file.text()
+          files.push({ path, content, handle })
+          opened++
+        } catch {
+          skipped++
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(POOL, pending.length) }, readOne))
+    files.sort((a, b) => a.path.localeCompare(b.path))
     return { files, opened, skipped }
   }
 
   private putEntry(file: RefreshFile): void {
     if (file.binary) this.putBinary(file.path, file.handle)
     else this.put(file.path, file.content ?? '', file.handle)
+    if (file.lazy) {
+      const f = this.files.get(file.path)
+      if (f) f.lazy = true
+    }
+  }
+
+  /**
+   * Merge a lazily-listed subtree (node_modules) into the workspace: paths and
+   * handles only, no contents. The tree is derived from `files`, so the subtree
+   * appears collapsed; content streams in per file on first open.
+   */
+  addLazyFiles(prefix: string, entries: Array<{ path: string; binary?: boolean; handle?: FileSystemFileHandle }>): void {
+    const root = prefix.replace(/\/+$/, '') + '/'
+    this.lazyRoots.add(root)
+    for (const e of entries) {
+      const path = root + e.path
+      if (this.files.has(path)) continue
+      this.putEntry({ path, content: '', binary: e.binary, handle: e.handle, lazy: true })
+    }
+    this.emit()
   }
 
   /**
@@ -283,8 +345,22 @@ export class Workspace {
     for (const file of incoming) {
       if (!file.path) continue
       seen.add(file.path)
-      stats.opened++
       const existing = this.files.get(file.path)
+      if (file.lazy) {
+        // Lazy (node_modules) entry with no content: refresh only keeps it alive;
+        // a previously loaded buffer must not be reset to the empty placeholder.
+        if (existing) {
+          if (file.handle) existing.handle = file.handle
+          existing.binary = !!file.binary
+          seen.add(file.path)
+          continue
+        }
+        stats.opened++
+        stats.added++
+        this.putEntry(file)
+        continue
+      }
+      stats.opened++
       const text = file.content ?? ''
       if (existing && !existing.binary && existing.content !== existing.original) {
         existing.original = text
@@ -298,6 +374,12 @@ export class Workspace {
     }
     for (const path of [...this.files.keys()]) {
       if (seen.has(path)) continue
+      // Lazy (node_modules) entries are invisible to the refresh walk — keep them.
+      let lazy = false
+      for (const root of this.lazyRoots) {
+        if (path.startsWith(root)) { lazy = true; break }
+      }
+      if (lazy) continue
       this.files.delete(path)
       stats.removed++
     }
@@ -313,7 +395,7 @@ export class Workspace {
   openRealFiles(
     name: string,
     root: FileSystemDirectoryHandle | null,
-    files: Array<{ path: string; content: string; handle?: FileSystemFileHandle }>,
+    files: Array<{ path: string; content: string; handle?: FileSystemFileHandle; binary?: boolean }>,
     skipped = 0,
   ): { opened: number; skipped: number } {
     this.files.clear()
@@ -323,7 +405,10 @@ export class Workspace {
     this.isRealDirectory = true
     this.rootHandle = root
     this.rootCollapsed = false
-    for (const file of files) this.put(file.path, file.content, file.handle)
+    for (const file of files) {
+      if (file.binary) this.putBinary(file.path, file.handle)
+      else this.put(file.path, file.content, file.handle)
+    }
     this.emit()
     return { opened: files.length, skipped }
   }
@@ -376,6 +461,24 @@ export class Workspace {
   /* ── accessors ────────────────────────────────────────────── */
   get(path: string): WsFile | undefined {
     return this.files.get(path)
+  }
+
+  /**
+   * Load the on-disk contents of a lazily-listed file (node_modules). No-op for
+   * files that already have their content. Binary placeholders just lose the flag.
+   */
+  async ensureLoaded(path: string): Promise<void> {
+    const f = this.files.get(path)
+    if (!f || !f.lazy) return
+    if (f.binary || !f.handle) {
+      f.lazy = false
+      return
+    }
+    const disk = await (f.handle as any).getFile()
+    const text = await disk.text()
+    f.content = text
+    f.original = text
+    f.lazy = false
   }
 
   paths(): string[] {

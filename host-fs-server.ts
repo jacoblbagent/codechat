@@ -22,6 +22,8 @@ import type { Plugin } from 'vite'
 const MAX_FILE = 2 * 1024 * 1024   // a deep link must reach a big single-file app too
 const MAX_TOTAL = 24 * 1024 * 1024
 const MAX_FILES = 6000
+/** Path-only listing (no file reads) for lazily-loaded trees such as node_modules. */
+const MAX_PATHS = 40000
 
 /** Folders that are never worth walking — the same list the client uses. */
 const SKIP_DIRS = new Set([
@@ -40,6 +42,8 @@ const BINARY_EXT = new Set([
 interface TreeFile {
   path: string
   content: string
+  /** Binary files carry no content — the client shows them dimmed, not editable. */
+  binary?: boolean
 }
 
 function rootDir(): string {
@@ -124,8 +128,9 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** Walk a folder on this host, skipping what the editor could not use anyway. */
-async function readTree(root: string, dir: string): Promise<{ files: TreeFile[]; skipped: number }> {
+async function readTree(root: string, dir: string): Promise<{ files: TreeFile[]; skipped: number; skippedDirs: string[] }> {
   const files: TreeFile[] = []
+  const skippedDirs: string[] = []
   let skipped = 0
   let total = 0
 
@@ -149,17 +154,24 @@ async function readTree(root: string, dir: string): Promise<{ files: TreeFile[];
       }
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) {
+          // Remember node_modules locations so the client can lazy-load them.
+          if (entry.name === 'node_modules') skippedDirs.push(rel)
           skipped++
           continue
         }
         await walk(path.join(current, entry.name), rel)
         continue
       }
-      if (!entry.isFile() || isBinaryName(entry.name)) {
+      if (!entry.isFile()) {
         skipped++
         continue
       }
       const full = path.join(current, entry.name)
+      if (isBinaryName(entry.name)) {
+        // Binary files are listed but not read — the client shows them dimmed.
+        files.push({ path: rel, content: '', binary: true })
+        continue
+      }
       try {
         const info = await fsp.stat(full)
         if (info.size > MAX_FILE) {
@@ -168,7 +180,7 @@ async function readTree(root: string, dir: string): Promise<{ files: TreeFile[];
         }
         const content = await fsp.readFile(full, 'utf8')
         if (looksBinary(content)) {
-          skipped++
+          files.push({ path: rel, content: '', binary: true })
           continue
         }
         total += content.length
@@ -180,7 +192,57 @@ async function readTree(root: string, dir: string): Promise<{ files: TreeFile[];
   }
 
   await walk(dir, '')
-  return { files, skipped }
+  return { files, skipped, skippedDirs }
+}
+
+/**
+ * Recursive path listing with no file reads — used for node_modules, where the
+ * client needs the shape of the tree (for the explorer) but content per file on
+ * demand. Unlike readTree this descends into node_modules itself, but still
+ * skips the other noise dirs and never follows symlinks.
+ */
+async function walkPaths(root: string, dir: string): Promise<{ files: Array<{ path: string; binary?: boolean }>; skipped: number; truncated: boolean }> {
+  const files: Array<{ path: string; binary?: boolean }> = []
+  let skipped = 0
+  let truncated = false
+  const walk = async (current: string, prefix: string): Promise<void> => {
+    if (truncated) return
+    let entries
+    try {
+      entries = await fsp.readdir(current, { withFileTypes: true })
+    } catch {
+      skipped++
+      return
+    }
+    for (const entry of entries) {
+      if (files.length >= MAX_PATHS) {
+        truncated = true
+        return
+      }
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isSymbolicLink()) {
+        skipped++
+        continue
+      }
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && SKIP_DIRS.has(entry.name)) {
+          skipped++
+          continue
+        }
+        await walk(path.join(current, entry.name), rel)
+        continue
+      }
+      if (!entry.isFile()) {
+        skipped++
+        continue
+      }
+      const ext = path.extname(entry.name).slice(1).toLowerCase()
+      if (BINARY_EXT.has(ext)) files.push({ path: rel, binary: true })
+      else files.push({ path: rel })
+    }
+  }
+  await walk(dir, '')
+  return { files, skipped, truncated }
 }
 
 async function route(
@@ -210,8 +272,15 @@ async function route(
 
     case 'tree': {
       const dir = confine(root, url.searchParams.get('path') || '')
-      const { files, skipped } = await readTree(root, dir)
-      send(res, 200, { root: dir, name: path.basename(dir) || dir, files, skipped })
+      const { files, skipped, skippedDirs } = await readTree(root, dir)
+      send(res, 200, { root: dir, name: path.basename(dir) || dir, files, skipped, skippedDirs })
+      return true
+    }
+
+    case 'paths': {
+      const dir = confine(root, url.searchParams.get('path') || '')
+      const { files, skipped, truncated } = await walkPaths(root, dir)
+      send(res, 200, { root: dir, name: path.basename(dir) || dir, files, skipped, truncated })
       return true
     }
 
