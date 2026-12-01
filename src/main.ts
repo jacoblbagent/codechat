@@ -2669,6 +2669,26 @@ async function reopenDirectory(handle: FileSystemDirectoryHandle): Promise<void>
   }
 }
 
+async function restoreLastFolder(): Promise<void> {
+  if (!Workspace.canOpenDirectory()) return
+  const handle = await loadLastDirectory()
+  if (!handle) return
+
+  const permission = await Workspace.permission(handle)
+  if (permission === 'denied') {
+    await clearLastDirectory()
+    return
+  }
+  if (permission === 'prompt') {
+    toast(`Last folder: ${handle.name}`, 'info', 12000, {
+      label: 'Reopen',
+      onClick: () => void reopenDirectory(handle),
+    })
+    return
+  }
+  await reopenDirectory(handle)
+}
+
 /** Reopen the folder this browser last held, asking for permission if it lapsed. */
 async function reopenLastFolder(): Promise<void> {
   if (import.meta.env.DEV) {
