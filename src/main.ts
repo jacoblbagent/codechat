@@ -553,6 +553,43 @@ function scmSectionAction(parent: HTMLElement, label: string, title: string, act
   parent.appendChild(btn)
 }
 
+/** Collapsible History header + body. Collapsed by default; state is kept
+ *  across re-renders (the panel re-renders on every git refresh). */
+function scmHistorySection(count: number): { head: HTMLElement; body: HTMLElement } {
+  const head = document.createElement('button')
+  head.type = 'button'
+  head.className = 'scm-section scm-section-toggle'
+  head.setAttribute('aria-expanded', String(!historyCollapsed))
+  head.title = historyCollapsed ? 'Show commit history' : 'Hide commit history'
+
+  const chev = document.createElement('span')
+  chev.className = 'scm-section-chev' + (historyCollapsed ? '' : ' is-open')
+  chev.setAttribute('aria-hidden', 'true')
+  chev.innerHTML =
+    '<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3l5 5-5 5"/></svg>'
+
+  const label = document.createElement('span')
+  label.className = 'scm-section-title'
+  label.textContent = 'History'
+  const badge = document.createElement('span')
+  badge.className = 'scm-section-count'
+  badge.textContent = String(count)
+  head.append(chev, label, badge)
+
+  const body = document.createElement('div')
+  body.className = 'scm-history-body'
+  if (historyCollapsed) body.classList.add('is-hidden')
+
+  head.addEventListener('click', () => {
+    historyCollapsed = !historyCollapsed
+    head.setAttribute('aria-expanded', String(!historyCollapsed))
+    head.title = historyCollapsed ? 'Show commit history' : 'Hide commit history'
+    chev.classList.toggle('is-open', !historyCollapsed)
+    body.classList.toggle('is-hidden', historyCollapsed)
+  })
+  return { head, body }
+}
+
 function scmRow(change: ScmChange, staged: boolean): HTMLElement {
   const { file, stat } = change
   const row = document.createElement('div')
@@ -712,6 +749,8 @@ interface GitHistoryEntry {
 type GitPhase = 'unknown' | 'ready' | 'local'
 let gitState: GitState | null = null
 let gitHistory: GitHistoryEntry[] = []
+/** History section starts collapsed; toggled by the user, kept across re-renders. */
+let historyCollapsed = true
 let gitPhase: GitPhase = 'unknown'
 let gitRefreshing = false
 let gitSerialized = ''
@@ -1049,9 +1088,10 @@ function renderGitScm(): void {
   }
 
   if (gitHistory.length) {
-    const section = scmSection('History', gitHistory.length)
-    list.appendChild(section)
-    for (const commit of gitHistory) list.appendChild(gitHistoryRow(commit))
+    const { head, body } = scmHistorySection(gitHistory.length)
+    list.appendChild(head)
+    for (const commit of gitHistory) body.appendChild(gitHistoryRow(commit))
+    list.appendChild(body)
   }
 
   syncScmBadge(counts.total)
@@ -1239,9 +1279,10 @@ function renderLocalScm(): void {
   }
 
   if (repo.commits.length) {
-    const section = scmSection('History', repo.commits.length)
-    list.appendChild(section)
-    for (const commit of repo.commits) list.appendChild(scmCommitRow(commit))
+    const { head, body } = scmHistorySection(repo.commits.length)
+    list.appendChild(head)
+    for (const commit of repo.commits) body.appendChild(scmCommitRow(commit))
+    list.appendChild(body)
   }
 
   syncScmBadge(changes.length)

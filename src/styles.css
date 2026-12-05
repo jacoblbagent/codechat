@@ -465,6 +465,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   font-size: 10px; font-weight: 600; letter-spacing: 0; color: var(--fg);
 }
 .scm-section-action { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.scm-section-toggle {
+  width: 100%; background: none; border: 0; cursor: pointer; text-align: left;
+  font: inherit; color: var(--fg-dim); border-radius: 3px;
+}
+.scm-section-toggle:hover { color: var(--fg); }
+.scm-section-toggle:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
+.scm-section-chev { display: inline-flex; flex: none; color: var(--fg-dim); transition: transform 0.12s ease; }
+.scm-section-chev.is-open { transform: rotate(90deg); }
 
 .scm-commit-entry { display: flex; flex-direction: column; }
 .scm-commit-head {
