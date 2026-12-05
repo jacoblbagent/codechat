@@ -473,6 +473,9 @@ function modelFor(path: string, content: string): monaco.editor.ITextModel {
   return model
 }
 
+/** Arrow-leaving-a-page glyph for the row's open-in-editor button. */
+const OPEN_FILE_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 2.8H4a1.2 1.2 0 0 0-1.2 1.2v8a1.2 1.2 0 0 0 1.2 1.2h8a1.2 1.2 0 0 0 1.2-1.2V9.5"/><path d="M9.6 2.6h3.8v3.8"/><path d="M13 3 8.2 7.8"/></svg>'
+
 /* ══════════════════════════════════════════════════════════════
    Source Control — changes, staging, commits, history
    ══════════════════════════════════════════════════════════════
@@ -595,6 +598,7 @@ function scmRow(change: ScmChange, staged: boolean): HTMLElement {
   const actions = document.createElement('span')
   actions.className = 'scm-actions'
   const buttons: Array<[string, string, string]> = [
+    ['open', OPEN_FILE_ICON, `Open ${file.name} in the editor`],
     staged
       ? ['unstage', '\u2212', `Unstage ${file.name}`]
       : ['stage', '+', `Stage ${file.name} for the next commit`],
@@ -607,7 +611,8 @@ function scmRow(change: ScmChange, staged: boolean): HTMLElement {
     btn.dataset.scm = act
     btn.title = title
     btn.setAttribute('aria-label', title)
-    btn.textContent = glyph
+    if (glyph.startsWith('<svg')) btn.innerHTML = glyph
+    else btn.textContent = glyph
     actions.appendChild(btn)
   }
 
@@ -898,9 +903,13 @@ function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
 
   const actions = document.createElement('span')
   actions.className = 'scm-actions'
-  const buttons: Array<[string, string, string]> = kind === 'staged'
-    ? [['unstage', '\u2212', `Unstage ${base}`]]
-    : [['stage', '+', `Stage ${base}`]]
+  const openable = !isDir && wsPath !== null && !!workspace.get(wsPath)
+  const buttons: Array<[string, string, string]> = [
+    ...(openable ? [['open', OPEN_FILE_ICON, `Open ${base} in the editor`] as [string, string, string]] : []),
+    ...(kind === 'staged'
+      ? [['unstage', '\u2212', `Unstage ${base}`] as [string, string, string]]
+      : [['stage', '+', `Stage ${base}`] as [string, string, string]]),
+  ]
   if (kind === 'worktree' && letter !== 'U') {
     buttons.push(['discard', '\u21ba', `Discard changes in ${base}`])
   }
@@ -910,7 +919,8 @@ function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
     btn.dataset.gitAction = act
     btn.title = title
     btn.setAttribute('aria-label', title)
-    btn.textContent = glyph
+    if (glyph.startsWith('<svg')) btn.innerHTML = glyph
+    else btn.textContent = glyph
     actions.appendChild(btn)
   }
 
@@ -1429,6 +1439,12 @@ els.scmList?.addEventListener('click', (e) => {
     if (!path) return
     const dir = gitDir()
     if (!dir) return
+    if (gitAction === 'open') {
+      const wsPath = repoToWs(path)
+      if (wsPath && workspace.get(wsPath)) openFile(wsPath)
+      else toast('Not in the open folder', 'err')
+      return
+    }
     if (gitAction === 'stage') void gitOp(() => gitStage(dir, path))
     else if (gitAction === 'unstage') void gitOp(() => gitUnstage(dir, path))
     else if (gitAction === 'discard') {
@@ -1491,7 +1507,9 @@ els.scmList?.addEventListener('click', (e) => {
   if (!row) return
   const path = row.dataset.path!
   const act = target.closest<HTMLElement>('[data-scm]')?.dataset.scm
-  if (act === 'stage') {
+  if (act === 'open') {
+    openFile(path)
+  } else if (act === 'stage') {
     repo.stage([path])
     renderScm()
   } else if (act === 'unstage') {
