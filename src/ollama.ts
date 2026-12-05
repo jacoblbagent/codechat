@@ -3,13 +3,21 @@
  * OpenAI-compatible chat-completions endpoint with server-sent-event
  * streaming. No key, no cloud: the model runs on this machine.
  *
- * The base URL defaults to localhost:11434 and can be overridden with
- * VITE_OLLAMA_URL at build time.
+ * Endpoint resolution:
+ *  - `VITE_OLLAMA_URL` at build time always wins;
+ *  - on plain loopback (localhost / 127.0.0.1), straight to :11434;
+ *  - anywhere else (e.g. the tailnet hostname), same-origin `/ollama`,
+ *    which the dev/preview server proxies to 127.0.0.1:11434 — a remote
+ *    browser can't reach this machine's loopback directly, and a foreign
+ *    origin would need OLLAMA_ORIGINS on the daemon.
  */
 
-export const OLLAMA_BASE =
-  (import.meta.env.VITE_OLLAMA_URL as string | undefined)?.replace(/\/+$/, '') ??
-  'http://localhost:11434'
+const ENV_BASE = (import.meta.env.VITE_OLLAMA_URL as string | undefined)?.replace(/\/+$/, '')
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
+const isLoopback =
+  typeof window !== 'undefined' && window.location && LOOPBACK.has(window.location.hostname)
+
+export const OLLAMA_BASE = ENV_BASE ?? (isLoopback || typeof window === 'undefined' ? 'http://localhost:11434' : '/ollama')
 
 export const DEFAULT_MODEL = 'qwen3.6-27b:latest-ctx81920'
 

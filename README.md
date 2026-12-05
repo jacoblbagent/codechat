@@ -176,12 +176,20 @@ npm run dev      # http://localhost:5176
 
 Then make sure the **Ollama** daemon is running and has at least one model pulled
 (`ollama serve`, `ollama pull qwen3.6-27b:latest-ctx81920`). No keys, no accounts —
-the chat talks to `http://localhost:11434` and nothing leaves the machine. The
-daemon's origin must be allowed: Ollama allows `localhost` origins by default, and
-the published GitHub Pages build can only reach your daemon if you set
-`OLLAMA_ORIGINS=https://jacoblbagent.github.io` when starting it.
-Override the endpoint with `VITE_OLLAMA_URL` at build time if your daemon lives
-elsewhere (e.g. another host on your LAN or tailnet).
+nothing leaves the machine.
+
+How the page reaches the daemon:
+
+- **Local dev** (`localhost:5176`): the browser talks to `http://localhost:11434`
+  directly; Ollama allows localhost origins by default.
+- **Tailnet / non-loopback** (e.g. `http://jlb-hermes.tail1caa84.ts.net:5176/codechat/`):
+  the page's `http://localhost:11434` would point at the *client*, so the app
+  instead calls the same-origin path `/ollama/...`, which the dev/preview server
+  proxies to `127.0.0.1:11434` (`vite.config.ts`). No CORS, no daemon changes.
+- **GitHub Pages**: there is no proxy, so the Pages build needs
+  `VITE_OLLAMA_URL=http://<host>:11434 npm run build` and the daemon started with
+  `OLLAMA_ORIGINS=https://jacoblbagent.github.io`. Without both, chat on Pages
+  cannot reach any Ollama.
 
 ## Commands
 
