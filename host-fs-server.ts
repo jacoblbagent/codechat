@@ -14,10 +14,14 @@
  */
 
 import { existsSync, promises as fsp, realpathSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+
+const execFileP = promisify(execFile)
 
 const MAX_FILE = 2 * 1024 * 1024   // a deep link must reach a big single-file app too
 const MAX_TOTAL = 24 * 1024 * 1024
@@ -245,6 +249,142 @@ async function walkPaths(root: string, dir: string): Promise<{ files: Array<{ pa
   return { files, skipped, truncated }
 }
 
+/* ── git ─────────────────────────────────────────────────────────────
+   The Source Control panel shows the repository the workspace lives in —
+   real `git` output, not a reconstruction. Every route takes a directory
+   (confined like every other route) and answers for the repository that
+   contains it; file paths are workspace-relative and may never escape the
+   directory the client asked about. */
+
+const GIT_TIMEOUT = 20000
+
+async function git(dir: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileP('git', ['-C', dir, ...args], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: GIT_TIMEOUT,
+  })
+  return stdout
+}
+
+/** `git show <spec>` that reports a missing object as null instead of throwing. */
+async function gitShow(top: string, spec: string): Promise<string | null> {
+  try {
+    return await git(top, ['show', spec])
+  } catch {
+    return null
+  }
+}
+
+/** The repository toplevel for a directory, or null when it is not in one. */
+async function gitTop(dir: string): Promise<string | null> {
+  try {
+    const top = (await git(dir, ['rev-parse', '--show-toplevel'])).trim()
+    return top || null
+  } catch {
+    return null
+  }
+}
+
+/** A client-supplied file path resolved inside `dir`, or a 400 error. */
+function confineRel(dir: string, rel: string): string {
+  if (!rel || path.isAbsolute(rel)) {
+    throw Object.assign(new Error('file must be a relative path'), { status: 400 })
+  }
+  const abs = path.resolve(dir, rel)
+  if (!within(dir, abs)) {
+    throw Object.assign(new Error('file escapes the workspace'), { status: 400 })
+  }
+  return abs
+}
+
+/** Relative, posix-separated path of `abs` inside the repo toplevel. */
+function relToTop(top: string, abs: string): string {
+  return path.relative(top, abs).split(path.sep).join('/')
+}
+
+interface GitFileEntry {
+  path: string
+  origPath?: string
+  status: string
+  added: number
+  removed: number
+}
+
+/** Parse `git status --porcelain=v1 --branch -z` into branch info and entries. */
+function parseStatus(raw: string): {
+  branch: string
+  upstream: string
+  ahead: number
+  behind: number
+  entries: Array<{ xy: string; path: string; origPath?: string }>
+} {
+  const tokens = raw.split('\0')
+  let branch = ''
+  let upstream = ''
+  let ahead = 0
+  let behind = 0
+  const entries: Array<{ xy: string; path: string; origPath?: string }> = []
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (!token) continue
+    if (token.startsWith('## ')) {
+      // `main`, `main...origin/main`, `main...origin/main [ahead 2, behind 1]`,
+      // or `No commits yet on main` before the first commit.
+      let head = token.slice(3)
+      const aheadM = head.match(/ahead (\d+)/)
+      const behindM = head.match(/behind (\d+)/)
+      ahead = aheadM ? Number(aheadM[1]) : 0
+      behind = behindM ? Number(behindM[1]) : 0
+      head = head.replace(/\s*\[[^\]]*\]\s*$/, '')
+      const noCommits = head.match(/^No commits yet on (.+)$/)
+      if (noCommits) {
+        branch = noCommits[1]
+      } else {
+        const sep = head.indexOf('...')
+        if (sep >= 0) {
+          branch = head.slice(0, sep)
+          upstream = head.slice(sep + 3)
+        } else {
+          branch = head
+        }
+      }
+      continue
+    }
+    const xy = token.slice(0, 2)
+    let p = token.slice(3)
+    let origPath: string | undefined
+    if (xy.includes('R') || xy.includes('C')) {
+      origPath = tokens[++i]
+    }
+    entries.push({ xy, path: p, origPath })
+  }
+  return { branch, upstream, ahead, behind, entries }
+}
+
+/** Parse `git diff [--cached] --numstat -z` into per-path added/removed counts. */
+function parseNumstat(raw: string): Map<string, { added: number; removed: number }> {
+  const map = new Map<string, { added: number; removed: number }>()
+  const tokens = raw.split('\0')
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (!token) continue
+    const m = token.match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/)
+    if (!m) continue
+    let p = m[3]
+    if (p === '') {
+      // Rename: `added\tremoved\t\0old\0new\0`
+      i++ // old path
+      p = tokens[++i] ?? ''
+    }
+    map.set(p, {
+      added: m[1] === '-' ? 0 : Number(m[1]),
+      removed: m[2] === '-' ? 0 : Number(m[2]),
+    })
+  }
+  return map
+}
+
 async function route(
   req: IncomingMessage,
   res: ServerResponse,
@@ -354,6 +494,197 @@ async function route(
       if (info.isDirectory()) throw Object.assign(new Error('Only files can be deleted'), { status: 400 })
       await fsp.unlink(file)
       send(res, 200, { path: file })
+      return true
+    }
+
+    case 'git-status': {
+      const dir = confine(root, url.searchParams.get('path') || '')
+      const top = await gitTop(dir)
+      if (!top) {
+        send(res, 200, { repo: false })
+        return true
+      }
+      const [statusRaw, stagedStat, worktreeStat] = await Promise.all([
+        git(top, ['status', '--porcelain=v1', '--branch', '-z']),
+        git(top, ['diff', '--cached', '--numstat', '-z']),
+        git(top, ['diff', '--numstat', '-z']),
+      ])
+      const { branch, upstream, ahead, behind, entries } = parseStatus(statusRaw)
+      const stagedNum = parseNumstat(stagedStat)
+      const worktreeNum = parseNumstat(worktreeStat)
+      const staged: GitFileEntry[] = []
+      const unstaged: GitFileEntry[] = []
+      const untracked: GitFileEntry[] = []
+      for (const entry of entries) {
+        const x = entry.xy[0]
+        const y = entry.xy[1]
+        if (entry.xy === '??') {
+          untracked.push({ path: entry.path, status: 'U', added: 0, removed: 0 })
+          continue
+        }
+        if (x !== ' ' && x !== '.') {
+          const num = stagedNum.get(entry.path) ?? { added: 0, removed: 0 }
+          staged.push({ path: entry.path, origPath: entry.origPath, status: x, ...num })
+        }
+        if (y !== ' ' && y !== '.') {
+          const num = worktreeNum.get(entry.path) ?? { added: 0, removed: 0 }
+          unstaged.push({ path: entry.path, origPath: entry.origPath, status: y, ...num })
+        }
+      }
+      const byPath = (a: GitFileEntry, b: GitFileEntry) => a.path.localeCompare(b.path)
+      staged.sort(byPath)
+      unstaged.sort(byPath)
+      untracked.sort(byPath)
+      send(res, 200, {
+        repo: true,
+        root: top,
+        branch,
+        upstream,
+        ahead,
+        behind,
+        staged,
+        unstaged,
+        untracked,
+      })
+      return true
+    }
+
+    // The two sides of a diff, as text. `staged=1` compares HEAD against the
+    // index; otherwise the index against the working tree.
+    case 'git-file': {
+      const dir = confine(root, url.searchParams.get('path') || '')
+      const top = await gitTop(dir)
+      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      const rel = String(url.searchParams.get('file') || '')
+      if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..')) {
+        throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
+      }
+      const staged = url.searchParams.get('staged') === '1'
+      const orig = String(url.searchParams.get('orig') || '')
+      if (orig && (path.isAbsolute(orig) || orig.split('/').includes('..'))) {
+        throw Object.assign(new Error('orig must be a repo-relative path'), { status: 400 })
+      }
+      let original: string
+      let modified: string
+      if (staged) {
+        original = (await gitShow(top, `HEAD:${orig || rel}`)) ?? ''
+        modified = (await gitShow(top, `:${rel}`)) ?? ''
+      } else {
+        original = (await gitShow(top, `:${rel}`)) ?? ''
+        const abs = path.join(top, rel)
+        try {
+          const info = await fsp.stat(abs)
+          modified = info.isFile() && info.size <= MAX_FILE * 4 ? await fsp.readFile(abs, 'utf8') : ''
+        } catch {
+          modified = '' // deleted in the working tree
+        }
+      }
+      if (looksBinary(original) || looksBinary(modified)) {
+        send(res, 200, { binary: true, original: '', modified: '' })
+        return true
+      }
+      send(res, 200, { binary: false, original, modified })
+      return true
+    }
+
+    case 'git-log': {
+      const dir = confine(root, url.searchParams.get('path') || '')
+      const top = await gitTop(dir)
+      if (!top) {
+        send(res, 200, { commits: [] })
+        return true
+      }
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 100)
+      let out = ''
+      try {
+        out = await git(top, ['log', `-n`, String(limit), '--pretty=format:%h%x00%s%x00%at'])
+      } catch {
+        out = '' // no commits yet
+      }
+      const commits = out
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [id, subject, at] = line.split('\0')
+          return { id, subject: subject ?? '', at: Number(at) * 1000 }
+        })
+      send(res, 200, { commits })
+      return true
+    }
+
+    case 'git-stage':
+    case 'git-unstage': {
+      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readBody(req)
+      const dir = confine(root, String(body.path ?? ''))
+      const top = await gitTop(dir)
+      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      const file = typeof body.file === 'string' && body.file ? String(body.file) : null
+      const stage = action === 'git-stage'
+      if (file) {
+        if (path.isAbsolute(file) || file.split('/').includes('..')) {
+          throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
+        }
+        const target = path.join(top, file)
+        if (stage) await git(top, ['add', '--', target])
+        else {
+          try {
+            await git(top, ['restore', '--staged', '--', target])
+          } catch {
+            await git(top, ['reset', '-q', '--', target])
+          }
+        }
+      } else {
+        if (stage) await git(top, ['add', '-A'])
+        else {
+          try {
+            await git(top, ['restore', '--staged', '.'])
+          } catch {
+            await git(top, ['reset', '-q'])
+          }
+        }
+      }
+      send(res, 200, { ok: true })
+      return true
+    }
+
+    case 'git-discard': {
+      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readBody(req)
+      const dir = confine(root, String(body.path ?? ''))
+      const top = await gitTop(dir)
+      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      const file = String(body.file ?? '')
+      if (!file || path.isAbsolute(file) || file.split('/').includes('..')) {
+        throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
+      }
+      // Untracked files are not in any index — discarding one means deleting it,
+      // which this route refuses to do.
+      try {
+        await git(top, ['ls-files', '--error-unmatch', '--', path.join(top, file)])
+      } catch {
+        throw Object.assign(new Error('Untracked files cannot be restored — delete them manually'), { status: 400 })
+      }
+      await git(top, ['restore', '--worktree', '--', path.join(top, file)])
+      send(res, 200, { ok: true })
+      return true
+    }
+
+    case 'git-commit': {
+      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readBody(req)
+      const dir = confine(root, String(body.path ?? ''))
+      const top = await gitTop(dir)
+      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      const message = String(body.message ?? '').trim()
+      if (!message) throw Object.assign(new Error('A commit needs a message'), { status: 400 })
+      try {
+        const out = await git(top, ['commit', '-m', message])
+        send(res, 200, { ok: true, output: out.trim() })
+      } catch (err: any) {
+        const detail = String(err?.stderr || err?.message || 'git commit failed').trim()
+        send(res, 400, { error: detail.split('\n').slice(0, 4).join('\n') })
+      }
       return true
     }
 

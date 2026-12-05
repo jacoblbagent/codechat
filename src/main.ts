@@ -33,7 +33,16 @@ import {
   hostList,
   hostOpenFile,
   hostPaths,
+  gitCommit,
+  gitDiscard,
+  gitFileDiff,
+  gitLog,
+  gitStage,
+  gitStatus,
+  gitUnstage,
+  hostReadFile,
   hostRootOf,
+  type GitFileEntry,
   hostTree,
   joinPath,
   lastHostPath,
@@ -222,6 +231,12 @@ const els = {
   welcome: $('welcome'),
   mdPreview: $('md-preview'),
   htmlPreview: $<HTMLIFrameElement>('html-preview'),
+  diffView: $('diff-view'),
+  diffTitle: $('diff-title'),
+  diffKind: $('diff-kind'),
+  diffEditor: $('diff-editor'),
+  diffOpenFile: $<HTMLButtonElement>('diff-open-file'),
+  diffClose: $<HTMLButtonElement>('diff-close'),
   wsName: $('ws-name'),
   searchInput: $<HTMLInputElement>('search-input'),
   searchResults: $('search-results'),
@@ -245,6 +260,9 @@ const els = {
   scmMessage: $<HTMLTextAreaElement>('scm-message'),
   scmCommit: $<HTMLButtonElement>('btn-scm-commit'),
   scmCommitNote: $('scm-commit-note'),
+  scmLegal: $('scm-commit-legal'),
+  scmEmptyTitle: $('scm-empty-title'),
+  scmEmptyHint: $('scm-empty-hint'),
   thinkSelect: $<HTMLSelectElement>('think-select'),
   btnSettings: $('btn-open-settings'),
 }
@@ -265,13 +283,26 @@ let activePath: string | null = null
    through the picker, and worst case it renders as plain text). */
 const PREVIEW_PREFIX = 'mdview:'
 const HTML_PREVIEW_PREFIX = 'htmlview:'
+const DIFF_PREFIX = 'diff:'
 const isPreviewId = (id: string): boolean => id.startsWith(PREVIEW_PREFIX) || id.startsWith(HTML_PREVIEW_PREFIX)
 const isHtmlPreviewId = (id: string): boolean => id.startsWith(HTML_PREVIEW_PREFIX)
+/** A diff tab: `diff:<s|u>:<repo-relative path>` — staged (s) or worktree (u). */
+const isDiffId = (id: string): boolean => id.startsWith(DIFF_PREFIX)
+/** Any tab that is not a workspace file. */
+const isSpecialId = (id: string): boolean => isPreviewId(id) || isDiffId(id)
 const previewSource = (id: string): string => {
   if (id.startsWith(PREVIEW_PREFIX)) return id.slice(PREVIEW_PREFIX.length)
   if (id.startsWith(HTML_PREVIEW_PREFIX)) return id.slice(HTML_PREVIEW_PREFIX.length)
+  if (id.startsWith(DIFF_PREFIX)) {
+    const rest = id.slice(DIFF_PREFIX.length + 2)
+    return rest
+  }
   return id
 }
+const diffTabInfo = (id: string): { staged: boolean; path: string } => ({
+  staged: id.charAt(DIFF_PREFIX.length) === 's',
+  path: id.slice(DIFF_PREFIX.length + 2),
+})
 const isMarkdownPath = (p: string): boolean => /\.(md|markdown|mdown|mkd|mdx)$/i.test(p)
 const isHtmlPath = (p: string): boolean => /\.(html?|xhtml)$/i.test(p)
 const models = new Map<string, monaco.editor.ITextModel>()
@@ -431,7 +462,7 @@ monaco.editor.onDidChangeMarkers((uris) => {
 })
 
 function currentModelPath(): string | null {
-  return activePath && isPreviewId(activePath) ? previewSource(activePath) : activePath
+  return activePath && isSpecialId(activePath) ? previewSource(activePath) : activePath
 }
 
 function modelFor(path: string, content: string): monaco.editor.ITextModel {
@@ -650,9 +681,527 @@ function scmCommitRow(commit: Commit): HTMLElement {
   return row
 }
 
+/* ══════════════════════════════════════════════════════════════
+   Git — real git status for the open folder, via the host bridge.
+   The panel shows the repository the workspace lives in: branch,
+   staged and unstaged changes straight from `git status`, diffs
+   from `git diff`, commits via `git commit`. The localStorage
+   stand-in in scm.ts is only used when there is no repository
+   (or no bridge, e.g. a static build).
+   ══════════════════════════════════════════════════════════════ */
+
+interface GitState {
+  root: string
+  branch: string
+  upstream: string
+  ahead: number
+  behind: number
+  staged: GitFileEntry[]
+  unstaged: GitFileEntry[]
+  untracked: GitFileEntry[]
+}
+
+interface GitHistoryEntry {
+  id: string
+  subject: string
+  at: number
+}
+
+type GitPhase = 'unknown' | 'ready' | 'local'
+let gitState: GitState | null = null
+let gitHistory: GitHistoryEntry[] = []
+let gitPhase: GitPhase = 'unknown'
+let gitRefreshing = false
+let gitSerialized = ''
+let gitRefreshTimer: number | null = null
+let diffRefreshTimer: number | null = null
+
+/** The host-bridge directory of the open workspace, or null when bridgeless. */
+function gitDir(): string | null {
+  if (!import.meta.env.DEV) return null
+  return hostRootOf(workspace.rootHandle) || null
+}
+
+/** Prefix turning repo-relative git paths into workspace-relative ones. */
+function gitWsPrefix(): string | null {
+  const dir = gitDir()
+  if (!dir || !gitState) return null
+  const root = gitState.root.replace(/\/+$/, '')
+  if (dir === root) return ''
+  if (dir.startsWith(root + '/')) return dir.slice(root.length + 1) + '/'
+  return null // workspace is not inside the repository
+}
+const repoToWs = (p: string): string | null => {
+  const prefix = gitWsPrefix()
+  if (prefix === null) return null
+  return prefix ? (p.startsWith(prefix) ? p.slice(prefix.length) : null) : p
+}
+
+async function refreshGit(): Promise<void> {
+  const dir = gitDir()
+  if (!dir) {
+    gitPhase = 'local'
+    gitState = null
+    renderScm()
+    return
+  }
+  if (gitRefreshing) return
+  gitRefreshing = true
+  try {
+    const st = await gitStatus(dir)
+    if (st.repo) {
+      const next: GitState = {
+        root: st.root ?? '',
+        branch: st.branch ?? '',
+        upstream: st.upstream ?? '',
+        ahead: st.ahead ?? 0,
+        behind: st.behind ?? 0,
+        staged: st.staged ?? [],
+        unstaged: st.unstaged ?? [],
+        untracked: st.untracked ?? [],
+      }
+      const serialized = JSON.stringify(next)
+      const changed = serialized !== gitSerialized || gitPhase !== 'ready'
+      gitState = next
+      gitSerialized = serialized
+      gitPhase = 'ready'
+      try {
+        gitHistory = (await gitLog(dir, 30)).commits
+      } catch {
+        gitHistory = []
+      }
+      if (changed) renderScm()
+      else syncScmBadge(gitCounts().total)
+    } else {
+      gitPhase = 'local'
+      gitState = null
+      renderScm()
+    }
+  } catch {
+    // Bridge down or not a repo — fall back to the local change tracker.
+    gitPhase = 'local'
+    gitState = null
+    renderScm()
+  } finally {
+    gitRefreshing = false
+    syncBranchLabel()
+  }
+}
+
+function refreshGitSoon(): void {
+  if (gitRefreshTimer !== null) window.clearTimeout(gitRefreshTimer)
+  gitRefreshTimer = window.setTimeout(() => {
+    gitRefreshTimer = null
+    void refreshGit()
+  }, 300)
+}
+
+/** One git mutation: run it, report errors, then re-read the status. */
+async function gitOp(op: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await op()
+    return true
+  } catch (err) {
+    const msg = (err as Error).message ?? String(err)
+    toast(`git: ${msg.split('\n')[0]}`, 'err')
+    return false
+  } finally {
+    await refreshGit()
+    refreshActiveDiffSoon()
+  }
+}
+
+function gitCounts(): { staged: number; unstaged: number; total: number } {
+  if (!gitState) return { staged: 0, unstaged: 0, total: 0 }
+  const conflicts = gitState.staged.filter((e) => e.status === 'U').length
+  const staged = gitState.staged.length - conflicts
+  const unstaged = gitState.unstaged.length + conflicts + gitState.untracked.length
+  return { staged, unstaged, total: staged + unstaged }
+}
+
+const GIT_STATUS_TITLE: Record<string, string> = {
+  A: 'Added',
+  M: 'Modified',
+  D: 'Deleted',
+  R: 'Renamed',
+  C: 'Copied',
+  T: 'Type changed',
+  U: 'Untracked',
+  '!': 'Merge conflict',
+}
+
+function gitDisplayName(path: string): { base: string; dir: string } {
+  const cut = path.lastIndexOf('/')
+  return cut >= 0 ? { base: path.slice(cut + 1), dir: path.slice(0, cut + 1) } : { base: path, dir: '' }
+}
+
+function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
+  const wsPath = repoToWs(entry.path)
+  const display = wsPath ?? entry.path
+  const { base, dir } = gitDisplayName(display)
+  const letter = kind === 'worktree' && entry.status === 'U' ? 'U' : entry.status
+
+  const row = document.createElement('div')
+  row.className = 'scm-file'
+  row.dataset.gitPath = entry.path
+  if (entry.origPath) row.dataset.gitOrig = entry.origPath
+  row.dataset.gitKind = kind
+  row.tabIndex = 0
+  row.title = entry.origPath ? `${entry.path} (renamed from ${entry.origPath})` : entry.path
+
+  const mark = document.createElement('span')
+  mark.className = `scm-mark is-${letter}`
+  mark.textContent = letter
+  mark.title = GIT_STATUS_TITLE[letter] ?? 'Changed'
+
+  const icon = document.createElement('span')
+  icon.className = 'row-icon'
+  icon.innerHTML = fileIcon(base)
+
+  const name = document.createElement('span')
+  name.className = 'scm-name'
+  name.textContent = base
+  if (wsPath && workspace.isDirty(wsPath)) {
+    const dot = document.createElement('span')
+    dot.className = 'scm-dirty'
+    dot.textContent = ' •'
+    dot.title = 'Unsaved editor changes (not in the diff)'
+    name.appendChild(dot)
+  }
+
+  const dirEl = document.createElement('span')
+  dirEl.className = 'scm-dir'
+  dirEl.textContent = dir
+
+  const statEl = document.createElement('span')
+  statEl.className = 'scm-stat'
+  let added = entry.added
+  const removed = entry.removed
+  if (letter === 'U' && wsPath) {
+    const f = workspace.get(wsPath)
+    if (f && !f.binary && f.content.length < 512 * 1024) {
+      added = f.content === '' ? 0 : f.content.split('\n').length - (f.content.endsWith('\n') ? 1 : 0)
+    }
+  }
+  if (added) {
+    const add = document.createElement('b')
+    add.textContent = `+${added}`
+    statEl.appendChild(add)
+  }
+  if (removed) {
+    const del = document.createElement('i')
+    del.textContent = `\u2212${removed}`
+    statEl.appendChild(del)
+  }
+  if (added || removed) statEl.title = `${added} added, ${removed} removed`
+
+  const actions = document.createElement('span')
+  actions.className = 'scm-actions'
+  const buttons: Array<[string, string, string]> = kind === 'staged'
+    ? [['unstage', '\u2212', `Unstage ${base}`]]
+    : [['stage', '+', `Stage ${base}`]]
+  if (kind === 'worktree' && letter !== 'U') {
+    buttons.push(['discard', '\u21ba', `Discard changes in ${base}`])
+  }
+  for (const [act, glyph, title] of buttons) {
+    const btn = document.createElement('button')
+    btn.className = 'mini-btn'
+    btn.dataset.gitAction = act
+    btn.title = title
+    btn.setAttribute('aria-label', title)
+    btn.textContent = glyph
+    actions.appendChild(btn)
+  }
+
+  row.append(mark, icon, name, dirEl, statEl, actions)
+  return row
+}
+
+function gitBranchRow(st: GitState): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'scm-branch'
+  row.innerHTML =
+    '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">' +
+    '<circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="8" r="1.8"/>' +
+    '<path d="M4.5 5.3v5.4M6.3 8h3.4"/></svg>'
+  const name = document.createElement('span')
+  name.className = 'scm-branch-name'
+  name.textContent = st.branch || 'HEAD'
+  name.title = st.upstream ? `Upstream: ${st.upstream}` : 'No upstream configured'
+  row.appendChild(name)
+  if (st.upstream) {
+    const up = document.createElement('span')
+    up.className = 'scm-upstream'
+    up.textContent = st.upstream
+    row.appendChild(up)
+  }
+  if (st.ahead || st.behind) {
+    const ab = document.createElement('span')
+    ab.className = 'scm-aheadbehind'
+    ab.textContent = `${st.ahead ? `↑${st.ahead}` : ''}${st.ahead && st.behind ? ' ' : ''}${st.behind ? `↓${st.behind}` : ''}`
+    ab.title = `${st.ahead} ahead, ${st.behind} behind ${st.upstream || 'upstream'}`
+    row.appendChild(ab)
+  }
+  const refresh = document.createElement('button')
+  refresh.type = 'button'
+  refresh.className = 'mini-btn'
+  refresh.title = 'Refresh git status'
+  refresh.setAttribute('aria-label', 'Refresh git status')
+  refresh.innerHTML =
+    '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2v3h-3"/></svg>'
+  refresh.addEventListener('click', () => void refreshGit())
+  row.appendChild(refresh)
+  return row
+}
+
+function gitHistoryRow(commit: GitHistoryEntry): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'scm-commit-entry'
+  const head = document.createElement('div')
+  head.className = 'scm-commit-head scm-commit-static'
+  head.title = new Date(commit.at).toLocaleString()
+  const id = document.createElement('span')
+  id.className = 'scm-commit-id'
+  id.textContent = commit.id
+  const msg = document.createElement('span')
+  msg.className = 'scm-commit-msg'
+  msg.textContent = commit.subject
+  msg.title = commit.subject
+  const meta = document.createElement('span')
+  meta.className = 'scm-commit-meta'
+  meta.textContent = fmtAgo(commit.at)
+  head.append(id, msg, meta)
+  row.appendChild(head)
+  return row
+}
+
+function syncCommitBoxGit(): void {
+  const btn = els.scmCommit
+  const note = els.scmCommitNote
+  if (!btn || !gitState) return
+  const counts = gitCounts()
+  const hasMessage = (els.scmMessage?.value ?? '').trim().length > 0
+  btn.disabled = counts.staged === 0 || !hasMessage
+  btn.title = counts.staged === 0
+    ? 'Stage a change first'
+    : hasMessage
+      ? `Commit ${counts.staged} staged file${counts.staged === 1 ? '' : 's'} to ${gitState.branch || 'HEAD'}`
+      : 'A commit needs a message'
+  if (note) {
+    note.textContent = counts.staged
+      ? `${counts.staged} of ${counts.total} staged → ${gitState.branch}`
+      : counts.total
+        ? 'Nothing staged'
+        : 'Working tree clean'
+  }
+}
+
+function renderGitScm(): void {
+  const list = els.scmList
+  const empty = els.scmEmpty
+  if (!list || !empty || !gitState) return
+  const st = gitState
+
+  // Merge conflict entries appear in both lists from porcelain — show once.
+  const conflicts = st.staged.filter((e) => e.status === 'U')
+  const staged = st.staged.filter((e) => e.status !== 'U')
+  const worktree = [...conflicts.map((e) => ({ ...e, status: '!' })), ...st.unstaged, ...st.untracked]
+    .sort((a, b) => a.path.localeCompare(b.path))
+  const counts = gitCounts()
+
+  if (els.scmLegal) {
+    els.scmLegal.innerHTML = 'Commits run <code>git commit</code> in this repository. Nothing is pushed.'
+  }
+
+  empty.classList.toggle('is-hidden', counts.total > 0)
+  if (counts.total === 0) {
+    if (els.scmEmptyTitle) els.scmEmptyTitle.textContent = `No changes on ${st.branch || 'this branch'}`
+    if (els.scmEmptyHint) {
+      els.scmEmptyHint.textContent = st.upstream
+        ? `Working tree clean · ${st.ahead} ahead, ${st.behind} behind ${st.upstream}`
+        : 'Working tree clean'
+    }
+  }
+
+  list.replaceChildren()
+  list.appendChild(gitBranchRow(st))
+
+  if (staged.length) {
+    const section = scmSection('Staged Changes', staged.length)
+    scmSectionAction(section, 'Unstage all', 'Unstage every change', 'git-unstage-all')
+    list.appendChild(section)
+    for (const entry of staged) list.appendChild(gitRow(entry, 'staged'))
+  }
+
+  if (worktree.length) {
+    const section = scmSection('Changes', worktree.length)
+    scmSectionAction(section, 'Stage all', 'Stage every change', 'git-stage-all')
+    list.appendChild(section)
+    for (const entry of worktree) list.appendChild(gitRow(entry, 'worktree'))
+  }
+
+  if (gitHistory.length) {
+    const section = scmSection('History', gitHistory.length)
+    list.appendChild(section)
+    for (const commit of gitHistory) list.appendChild(gitHistoryRow(commit))
+  }
+
+  syncScmBadge(counts.total)
+  syncCommitBoxGit()
+}
+
+/** Overwrite a buffer with what is on disk after a git restore. */
+async function reloadFromDisk(repoRelPath: string): Promise<void> {
+  const wsPath = repoToWs(repoRelPath)
+  if (!wsPath || !gitState) return
+  const file = workspace.get(wsPath)
+  if (!file) return
+  try {
+    const text = await hostReadFile(`${gitState.root.replace(/\/+$/, '')}/${repoRelPath}`)
+    file.content = text
+    file.original = text
+    const model = models.get(wsPath)
+    if (model && !model.isDisposed()) model.setValue(text)
+    renderTabs()
+    renderTree()
+  } catch {
+    /* file is gone or unreadable — the next refresh will show it */
+  }
+}
+
+/* ── diff tab ─────────────────────────────────────────────── */
+
+let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null
+let diffModels: { original: monaco.editor.ITextModel; modified: monaco.editor.ITextModel } | null = null
+
+function setDiffKind(text: string): void {
+  if (els.diffKind) els.diffKind.textContent = text
+}
+
+function disposeDiffModels(): void {
+  if (!diffModels) return
+  // Detach first — disposing a model the diff widget still references throws.
+  if (diffEditor) diffEditor.setModel(null)
+  diffModels.original.dispose()
+  diffModels.modified.dispose()
+  diffModels = null
+}
+
+function hideDiffView(): void {
+  els.diffView?.classList.add('is-hidden')
+  if (diffEditor) diffEditor.setModel(null)
+  disposeDiffModels()
+}
+
+function showDiff(path: string, original: string, modified: string, binary: boolean, staged: boolean): void {
+  if (!els.diffEditor) return
+  if (!diffEditor) {
+    diffEditor = monaco.editor.createDiffEditor(els.diffEditor, {
+      readOnly: true,
+      automaticLayout: true,
+      renderSideBySide: true,
+      scrollBeyondLastLine: false,
+    })
+  }
+  disposeDiffModels()
+  if (binary) {
+    original = ''
+    modified = ''
+  }
+  const lang = languageFor(path)
+  const o = monaco.editor.createModel(original, lang)
+  const m = monaco.editor.createModel(modified, lang)
+  diffModels = { original: o, modified: m }
+  diffEditor.setModel(diffModels)
+  setDiffKind(
+    binary
+      ? 'Binary file — no textual diff'
+      : staged
+        ? 'Staged · HEAD → Index'
+        : 'Changes · Index → Working tree',
+  )
+}
+
+interface DiffArgs {
+  path: string
+  staged: boolean
+  origPath?: string
+}
+let activeDiffArgs: DiffArgs | null = null
+
+async function openGitDiffTab(repoPath: string, staged: boolean, keepFocus = false, origPath?: string): Promise<void> {
+  activeDiffArgs = { path: repoPath, staged, origPath }
+  const dir = gitDir()
+  if (!dir) {
+    toast('Git diff is only available in a host-folder workspace', 'err')
+    return
+  }
+  const id = `${DIFF_PREFIX}${staged ? 's' : 'u'}:${repoPath}`
+  closeSettings()
+  settingsJson?.close()
+  closeDrawers()
+  hideMarkdownPreview()
+  hideHtmlPreview()
+  const wsPath = repoToWs(repoPath)
+  if (!openTabs.includes(id)) {
+    const srcIdx = wsPath ? openTabs.indexOf(wsPath) : -1
+    openTabs.splice(srcIdx >= 0 ? srcIdx + 1 : openTabs.length, 0, id)
+  }
+  activePath = id
+  els.welcome.classList.add('is-hidden')
+  els.diffView.classList.remove('is-hidden')
+  els.diffTitle.textContent = repoPath
+  els.diffTitle.title = repoPath
+  els.sbLang.textContent = 'Diff'
+  els.sbIndent.textContent = ''
+  setDiffKind('Loading…')
+  renderTabs()
+  renderTree()
+  chat?.setActiveFile()
+  try {
+    const res = await gitFileDiff(dir, repoPath, staged, activeDiffArgs.origPath)
+    let { original, modified } = res
+    if (!staged && wsPath) {
+      // The buffer may be ahead of disk — show what the user sees, not a stale file.
+      const f = workspace.get(wsPath)
+      if (f && !f.binary && workspace.isDirty(wsPath)) modified = f.content
+    }
+    showDiff(repoPath, original, modified, res.binary, staged)
+  } catch (err) {
+    setDiffKind('Diff unavailable')
+    toast(`Diff failed: ${(err as Error).message.split('\\n')[0]}`, 'err')
+  }
+  if (!keepFocus) diffEditor?.focus()
+}
+
+function refreshActiveDiffSoon(): void {
+  if (diffRefreshTimer !== null) window.clearTimeout(diffRefreshTimer)
+  diffRefreshTimer = window.setTimeout(() => {
+    diffRefreshTimer = null
+    if (activePath && isDiffId(activePath)) {
+      const { path, staged, origPath } = activeDiffArgs ?? { ...diffTabInfo(activePath), origPath: undefined }
+      void openGitDiffTab(path, staged, true, origPath)
+    }
+  }, 250)
+}
+
+/** Branch label in the status bar follows the repository, not the folder name. */
+function syncBranchLabel(): void {
+  els.sbBranchName.textContent = gitState?.branch
+    ? gitState.branch
+    : workspace.isRealDirectory
+      ? workspace.rootName
+      : 'browser'
+}
+
 /* ── render ───────────────────────────────────────────────── */
 
-function renderScm(): void {
+function renderLocalScm(): void {
+  if (els.scmLegal) {
+    els.scmLegal.innerHTML = 'Commits are recorded in this browser. No <code>.git</code> directory is written and nothing is pushed.'
+  }
+  if (els.scmEmptyTitle) els.scmEmptyTitle.textContent = 'No changes'
+  if (els.scmEmptyHint) els.scmEmptyHint.textContent = 'A file you edit shows up here until you commit, save or discard it.'
   // One pass: the diff stat is computed once per change and reused for the row.
   const changes = scmChanges()
   syncRepo(changes.map((c) => c.file))
@@ -689,6 +1238,28 @@ function renderScm(): void {
 
   syncScmBadge(changes.length)
   syncCommitBox(staged.length, changes.length)
+}
+
+function renderScm(): void {
+  if (gitPhase === 'ready' && gitState) {
+    renderGitScm()
+    return
+  }
+  if (gitPhase === 'unknown') {
+    // First paint: ask the bridge; until it answers, show a quiet placeholder.
+    void refreshGit()
+    const list = els.scmList
+    if (list) {
+      if (!list.childElementCount) {
+        const row = document.createElement('div')
+        row.className = 'scm-empty'
+        row.textContent = 'Reading git status…'
+        list.replaceChildren(row)
+      }
+    }
+    return
+  }
+  renderLocalScm()
 }
 
 function syncScmBadge(count: number): void {
@@ -756,6 +1327,34 @@ function discardScmFile(path: string): void {
  * rather than silently committed as something it is not.
  */
 async function commitScm(): Promise<void> {
+  if (gitPhase === 'ready' && gitState) {
+    const message = els.scmMessage?.value ?? ''
+    if (gitState.staged.length === 0) {
+      toast('Stage a change before committing', 'err')
+      return
+    }
+    if (!message.trim()) {
+      toast('A commit needs a message', 'err')
+      els.scmMessage?.focus()
+      return
+    }
+    try {
+      const result = await gitCommit(gitDir()!, message.trim())
+      if (els.scmMessage) els.scmMessage.value = ''
+      const firstLine = (result.output || '').split('\n')[0]
+      const m = firstLine.match(/^\[[^\]]+\]\s*(.+)$/)
+      toast(`Committed — ${m?.[1] ?? firstLine ?? 'done'}`, 'ok')
+      await refreshGit()
+      refreshActiveDiffSoon()
+      renderTabs()
+      renderTree()
+      chat?.refreshContextViz()
+    } catch (err) {
+      toast(`git commit: ${(err as Error).message.split('\n')[0]}`, 'err')
+    }
+    return
+  }
+
   const message = els.scmMessage?.value ?? ''
   const staged = scmChangedFiles().filter((f) => repo.isStaged(f.path))
 
@@ -810,10 +1409,60 @@ function restoreFromCommit(commitId: string, path: string): void {
   toast(`Restored ${path} from ${commitId}`, 'ok')
 }
 
+els.scmList?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return
+  const row = (e.target as HTMLElement).closest<HTMLElement>('[data-git-path]')
+  if (!row) return
+  e.preventDefault()
+  void openGitDiffTab(row.dataset.gitPath!, row.dataset.gitKind === 'staged', false, row.dataset.gitOrig)
+})
+
 els.scmList?.addEventListener('click', (e) => {
   const target = e.target as HTMLElement
 
+  // Git mode actions -------------------------------------------------
+  const gitAction = target.closest<HTMLElement>('[data-git-action]')?.dataset.gitAction
+  if (gitAction) {
+    const row = target.closest<HTMLElement>('[data-git-path]')
+    const path = row?.dataset.gitPath
+    if (!path) return
+    const dir = gitDir()
+    if (!dir) return
+    if (gitAction === 'stage') void gitOp(() => gitStage(dir, path))
+    else if (gitAction === 'unstage') void gitOp(() => gitUnstage(dir, path))
+    else if (gitAction === 'discard') {
+      const label = path.split('/').pop() ?? path
+      void confirmAction(
+        `Discard changes in ${label}?`,
+        'The working tree changes are restored from the index. This cannot be undone.',
+        'Discard',
+      ).then((ok) => {
+        if (!ok) return
+        void gitOp(() => gitDiscard(dir, path)).then((done) => {
+          if (done) void reloadFromDisk(path)
+        })
+      })
+    }
+    return
+  }
+  const gitRow = target.closest<HTMLElement>('[data-git-path]')
+  if (gitRow) {
+    // Clicking a staged row diffs the index; clicking a worktree row diffs the worktree.
+    void openGitDiffTab(gitRow.dataset.gitPath!, gitRow.dataset.gitKind === 'staged', false, gitRow.dataset.gitOrig)
+    return
+  }
+
   const bulk = target.closest<HTMLElement>('[data-scm-bulk]')?.dataset.scmBulk
+  if (bulk === 'git-stage-all') {
+    const dir = gitDir()
+    if (dir) void gitOp(() => gitStage(dir))
+    return
+  }
+  if (bulk === 'git-unstage-all') {
+    const dir = gitDir()
+    if (dir) void gitOp(() => gitUnstage(dir))
+    return
+  }
   if (bulk) {
     const changed = scmChangedFiles().map((f) => f.path)
     if (bulk === 'stage-all') repo.stage(changed)
@@ -856,7 +1505,10 @@ els.scmList?.addEventListener('click', (e) => {
   }
 })
 
-els.scmMessage?.addEventListener('input', () => syncCommitBox(repoStagedCount(), scmChangedFiles().length))
+els.scmMessage?.addEventListener('input', () => {
+  if (gitPhase === 'ready') syncCommitBoxGit()
+  else syncCommitBox(repoStagedCount(), scmChangedFiles().length)
+})
 els.scmMessage?.addEventListener('keydown', (e) => {
   // Ctrl/Cmd+Enter commits, the way VS Code does from the message box.
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -865,6 +1517,16 @@ els.scmMessage?.addEventListener('keydown', (e) => {
   }
 })
 els.scmCommit?.addEventListener('click', () => void commitScm())
+
+els.diffClose?.addEventListener('click', () => {
+  if (activePath && isDiffId(activePath)) closeTab(activePath)
+})
+els.diffOpenFile?.addEventListener('click', () => {
+  if (!activePath || !isDiffId(activePath)) return
+  const wsPath = repoToWs(diffTabInfo(activePath).path)
+  if (wsPath && workspace.get(wsPath)) openFile(wsPath)
+  else toast('That file is outside the open folder', 'err')
+})
 
 function repoStagedCount(): number {
   return scmChangedFiles().filter((f) => repo.isStaged(f.path)).length
@@ -917,8 +1579,8 @@ function saveSession(): void {
   if (!workspace.isRealDirectory) return
   const session: Session = {
     root: workspace.rootName,
-    tabs: openTabs.filter((t) => !isPreviewId(t)),
-    active: activePath && !isPreviewId(activePath) ? activePath : null,
+    tabs: openTabs.filter((t) => !isSpecialId(t)),
+    active: activePath && !isSpecialId(activePath) ? activePath : null,
   }
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session))
@@ -1017,7 +1679,7 @@ function openFile(path: string, keepFocus = false, revealInTree = true): void {
 function closeTab(path: string): void {
   const idx = openTabs.indexOf(path)
   if (idx < 0) return
-  const preview = isPreviewId(path)
+  const preview = isSpecialId(path)
   if (!preview && workspace.isDirty(path)) {
     const file = workspace.get(path)
     if (file) file.content = file.original // discard the buffer
@@ -1123,6 +1785,7 @@ function hideHtmlPreview(): void {
 function hidePreviews(): void {
   hideMarkdownPreview()
   hideHtmlPreview()
+  hideDiffView()
 }
 
 /** Refresh the active preview — the tab strip calls this on every keystroke. */
@@ -1179,7 +1842,11 @@ function openHtmlPreview(src: string): void {
 
 /** Open whatever a tab id points at — used where the two tab kinds are interchangeable. */
 function activateTab(id: string, keepFocus = false, revealInTree = true): void {
-  if (isPreviewId(id)) {
+  if (isDiffId(id)) {
+    const { staged, path } = diffTabInfo(id)
+    void openGitDiffTab(path, staged, keepFocus)
+    return
+  } else if (isPreviewId(id)) {
     if (isHtmlPreviewId(id)) openHtmlPreview(previewSource(id))
     else openMarkdownPreview(previewSource(id))
   } else openFile(id, keepFocus, revealInTree)
@@ -1198,15 +1865,15 @@ els.mdPreview.addEventListener('click', (e) => {
 function renderTabs(): void {
   els.tabs.innerHTML = ''
   for (const id of openTabs) {
-    const preview = isPreviewId(id)
+    const preview = isSpecialId(id)
     const src = preview ? previewSource(id) : id
     const dirty = preview ? false : workspace.isDirty(src)
     const base = src.split('/').pop()!
-    const previewLabel = isHtmlPreviewId(id) ? 'Browser' : 'Preview'
+    const previewLabel = isDiffId(id) ? 'Diff' : isHtmlPreviewId(id) ? 'Browser' : 'Preview'
     const tab = document.createElement('div')
     tab.className = `tab${id === activePath ? ' is-active' : ''}`
     tab.setAttribute('role', 'tab')
-    tab.title = preview ? `Rendered view of ${src}` : src
+    tab.title = isDiffId(id) ? `Diff of ${src}` : preview ? `Rendered view of ${src}` : src
     tab.innerHTML =
       `<span class="tab-ico">${fileIcon(src)}</span>` +
       `<span class="name">${escapeHtml(preview ? `${base} (${previewLabel})` : base)}${dirty ? ' •' : ''}</span>` +
@@ -1287,7 +1954,7 @@ function closeTabsExcept(keep: string | null): void {
 }
 
 function tabMenuEntries(path: string): MenuEntry[] {
-  if (isPreviewId(path)) {
+  if (isSpecialId(path)) {
     const src = previewSource(path)
     const absolute = absolutePathFor(src)
     return [
@@ -1431,27 +2098,42 @@ function openTabMenu(path: string, x: number, y: number): void {
  * Cancel, the backdrop, focus leaving) answers no — removing a file takes a
  * deliberate click on the one button that says Delete.
  */
+/** Generic confirm dialog — same chrome as the delete confirm. */
+function confirmAction(title: string, note: string, confirmLabel: string): Promise<boolean> {
+  return showConfirm(title, title, note, confirmLabel)
+}
+
 function confirmDelete(path: string, onDisk: boolean): Promise<boolean> {
+  return showConfirm(
+    'Delete this file?',
+    path,
+    onDisk
+      ? 'The file is removed from disk. This cannot be undone.'
+      : 'The file leaves this session only — nothing is written to disk.',
+    'Delete',
+  )
+}
+
+function showConfirm(title: string, pathText: string, note: string, confirmLabel: string): Promise<boolean> {
   return new Promise((resolve) => {
     const returnFocus = document.activeElement as HTMLElement | null
     const overlay = document.createElement('div')
     overlay.className = 'overlay'
     overlay.innerHTML =
       '<div class="palette confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">' +
-      '<div class="confirm-head" id="confirm-title">Delete this file?</div>' +
+      '<div class="confirm-head" id="confirm-title"></div>' +
       '<div class="confirm-body">' +
       '<code class="confirm-path"></code>' +
       '<p class="confirm-note"></p>' +
       '</div>' +
       '<div class="confirm-foot">' +
       '<button class="mini-btn" type="button" data-answer="no">Cancel</button>' +
-      '<button class="mini-btn is-danger" type="button" data-answer="yes">Delete</button>' +
+      `<button class="mini-btn is-danger" type="button" data-answer="yes">${confirmLabel}</button>` +
       '</div>' +
       '</div>'
-    overlay.querySelector('.confirm-path')!.textContent = path
-    overlay.querySelector('.confirm-note')!.textContent = onDisk
-      ? 'The file is removed from disk. This cannot be undone.'
-      : 'The file leaves this session only — nothing is written to disk.'
+    overlay.querySelector('.confirm-head')!.textContent = title
+    overlay.querySelector('.confirm-path')!.textContent = pathText
+    overlay.querySelector('.confirm-note')!.textContent = note
 
     let settled = false
     const finish = (answer: boolean): void => {
@@ -1719,7 +2401,7 @@ function renderTree(): void {
     }
   }
   els.wsName.textContent = workspace.rootName
-  els.sbBranchName.textContent = workspace.isRealDirectory ? workspace.rootName : 'browser'
+  syncBranchLabel()
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -2022,7 +2704,7 @@ let chat: ChatPanel | null = null
 
 function chatContext() {
   const path = currentModelPath()
-  const previewing = !!activePath && isPreviewId(activePath)
+  const previewing = !!activePath && isSpecialId(activePath)
   const file = path ? workspace.get(path) : undefined
   const model = previewing ? null : editor.getModel()
   const sel = model ? editor.getSelection() : null
@@ -2067,7 +2749,7 @@ function insertCode(code: string): void {
  * until Ctrl+S.
  */
 function applyToActiveFile(code: string): void {
-  if (activePath && isPreviewId(activePath)) {
+  if (activePath && isSpecialId(activePath)) {
     toast('Viewing a preview — switch to the source file to apply changes', 'err')
     return
   }
@@ -2603,6 +3285,10 @@ installResizer(
  * may have changed while it was closed — or the first file if nothing was.
  */
 function applyDirectory(opened: number, skipped: number, session: Session | null): void {
+  gitState = null
+  gitPhase = 'unknown'
+  gitSerialized = ''
+  gitHistory = []
   openTabs = []
   activePath = null
   editor.setModel(null)
@@ -2626,6 +3312,7 @@ function applyDirectory(opened: number, skipped: number, session: Session | null
   }
   const first = workspace.paths()[0]
   if (first) openFile(first, true, false)
+  void refreshGit()
 }
 
 /** Open the picker and show the folder the user chooses. */
@@ -2941,7 +3628,7 @@ async function readWorkspaceSource(): Promise<RefreshStats | null> {
 function showRefreshed(stats: RefreshStats): void {
   const surviving: string[] = []
   for (const path of openTabs) {
-    const known = isPreviewId(path) ? workspace.get(previewSource(path)) : workspace.get(path)
+    const known = isSpecialId(path) ? workspace.get(previewSource(path)) : workspace.get(path)
     if (known) {
       surviving.push(path)
       continue
@@ -2953,7 +3640,7 @@ function showRefreshed(stats: RefreshStats): void {
   openTabs = surviving
 
   const activeGone =
-    activePath && !(isPreviewId(activePath) ? workspace.get(previewSource(activePath)) : workspace.get(activePath))
+    activePath && !(isSpecialId(activePath) ? workspace.get(previewSource(activePath)) : workspace.get(activePath))
   if (activeGone) {
     activePath = null
     hidePreviews()
@@ -2964,7 +3651,7 @@ function showRefreshed(stats: RefreshStats): void {
   // A file with unsaved edits was left alone by the workspace, so its model is
   // already right; every other open buffer has to be told the new text.
   for (const path of openTabs) {
-    if (isPreviewId(path)) continue
+    if (isSpecialId(path)) continue
     const file = workspace.get(path)
     if (!file || file.binary || workspace.isDirty(path)) continue
     const model = models.get(path)
@@ -2972,14 +3659,14 @@ function showRefreshed(stats: RefreshStats): void {
   }
 
   const target = activePath ?? openTabs[0] ?? null
-  const targetOk = target && (isPreviewId(target) ? workspace.get(previewSource(target)) : workspace.get(target))
+  const targetOk = target && (isSpecialId(target) ? workspace.get(previewSource(target)) : workspace.get(target))
   if (target && targetOk) {
     const position = editor.getPosition()
     const scroll = editor.getScrollTop()
     activateTab(target, true, false)
     // openFile rebuilds the model handle but not the view: put the cursor back
     // where the reader left it (Monaco clamps to the new length).
-    if (!isPreviewId(target)) {
+    if (!isSpecialId(target)) {
       if (position) editor.setPosition(position)
       editor.setScrollTop(scroll)
     }
@@ -3088,6 +3775,11 @@ document.getElementById('btn-collapse')?.addEventListener('click', () => {
 })
 document.getElementById('btn-refresh')?.addEventListener('click', () => void refreshWorkspace())
 
+window.addEventListener('focus', () => refreshGitSoon())
+window.setInterval(() => {
+  if (document.visibilityState === 'visible') refreshGitSoon()
+}, 5000)
+
 window.addEventListener('dragover', (e) => e.preventDefault())
 window.addEventListener('drop', async (e) => {
   e.preventDefault()
@@ -3106,7 +3798,11 @@ async function savePath(path: string): Promise<'disk' | 'memory'> {
   const file = workspace.get(path)
   if (!file) throw new Error(`No such file: ${path}`)
   const model = models.get(path)
-  if (!model) return workspace.save(path, applySaveTransforms(file.content))
+  if (!model) {
+    const saved = workspace.save(path, applySaveTransforms(file.content))
+    void saved.then(() => { refreshGitSoon(); refreshActiveDiffSoon() })
+    return saved
+  }
   // files.* rewrites run before the write and join the undo stack, so one
   // Ctrl+Z puts the raw text back.
   const before = model.getValue()
@@ -3116,7 +3812,9 @@ async function savePath(path: string): Promise<'disk' | 'memory'> {
     editor.executeEdits('save-transforms', [{ range: model.getFullModelRange(), text: after }])
     editor.pushUndoStop()
   }
-  return workspace.save(path, model.getValue())
+  const saved = workspace.save(path, model.getValue())
+  void saved.then(() => { refreshGitSoon(); refreshActiveDiffSoon() })
+  return saved
 }
 
 /** Write every changed file back — to disk where there is a handle, in-memory otherwise. */
@@ -3587,6 +4285,7 @@ workspace.onChange(() => {
   renderTree()
   renderTabs()
   renderScm()
+  refreshGitSoon()
 })
 
 applyUi()

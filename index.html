@@ -257,14 +257,14 @@
                   <button class="btn btn-primary" id="btn-scm-commit" disabled>Commit</button>
                   <span class="scm-commit-note" id="scm-commit-note"></span>
                 </div>
-                <p class="scm-commit-legal">
+                <p class="scm-commit-legal" id="scm-commit-legal">
                   Commits are recorded in this browser. No <code>.git</code> directory is
                   written and nothing is pushed.
                 </p>
               </div>
               <div class="scm-empty is-hidden" id="scm-empty">
-                <p>No changes</p>
-                <p class="muted">A file you edit shows up here until you commit, save or discard it.</p>
+                <p id="scm-empty-title">No changes</p>
+                <p class="muted" id="scm-empty-hint">A file you edit shows up here until you commit, save or discard it.</p>
               </div>
               <div class="scm-list" id="scm-list"></div>
             </div>
@@ -337,6 +337,20 @@
             <div class="md-preview is-hidden" id="md-preview" aria-label="Markdown preview"></div>
             <!-- Rendered browser view of an .html tab; covers the editor while active. -->
             <iframe class="html-preview is-hidden" id="html-preview" title="Browser preview" sandbox="allow-scripts"></iframe>
+            <!-- Git diff tab: two panes of Monaco, shown while a diff tab is active. -->
+            <div class="diff-view is-hidden" id="diff-view" aria-label="Git diff">
+              <div class="diff-head">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="4.5" cy="3.5" r="2"/><circle cx="4.5" cy="12.5" r="2"/><circle cx="11.5" cy="7" r="2"/><path d="M4.5 5.5v5M6.3 4.2 9.7 6.2"/></svg>
+                <span class="diff-title" id="diff-title"></span>
+                <span class="diff-kind" id="diff-kind"></span>
+                <span class="diff-spacer"></span>
+                <button class="mini-btn" id="diff-open-file" title="Open the file in the editor">Open file</button>
+                <button class="mini-btn diff-close" id="diff-close" title="Close diff" aria-label="Close diff">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
+              </div>
+              <div class="diff-editor" id="diff-editor"></div>
+            </div>
           </div>
         </main>
 

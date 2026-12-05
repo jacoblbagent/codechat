@@ -237,3 +237,81 @@ export function hostRootOf(handle: FileSystemDirectoryHandle | null): string {
 export function hostFileHandle(path: string): FileSystemFileHandle {
   return new HostFileHandle(path) as unknown as FileSystemFileHandle
 }
+
+/* ── git (dev server only) ─────────────────────────────────────────── */
+
+export interface GitFileEntry {
+  /** Path relative to the repository toplevel, posix separators. */
+  path: string
+  /** Pre-rename path for renames. */
+  origPath?: string
+  /** Single-letter git status: A M D R U ('U' is untracked here). */
+  status: string
+  added: number
+  removed: number
+}
+
+export interface GitStatus {
+  repo: boolean
+  /** Repository toplevel (absolute, as git reports it). */
+  root?: string
+  branch?: string
+  upstream?: string
+  ahead?: number
+  behind?: number
+  staged?: GitFileEntry[]
+  unstaged?: GitFileEntry[]
+  untracked?: GitFileEntry[]
+}
+
+export interface GitCommitEntry {
+  id: string
+  subject: string
+  at: number
+}
+
+/** The repository containing `dir`, with branch and staged/unstaged/untracked files. */
+export function gitStatus(dir: string): Promise<GitStatus> {
+  return request<GitStatus>(`git-status?path=${encodeURIComponent(dir)}`)
+}
+
+/** The two sides of a diff: staged = HEAD vs index, otherwise index vs worktree. */
+export function gitFileDiff(
+  dir: string,
+  file: string,
+  staged: boolean,
+  origPath?: string,
+): Promise<{ binary: boolean; original: string; modified: string }> {
+  const orig = origPath ? `&orig=${encodeURIComponent(origPath)}` : ''
+  return request(`git-file?path=${encodeURIComponent(dir)}&file=${encodeURIComponent(file)}&staged=${staged ? '1' : '0'}${orig}`)
+}
+
+export function gitLog(dir: string, limit = 30): Promise<{ commits: GitCommitEntry[] }> {
+  return request(`git-log?path=${encodeURIComponent(dir)}&limit=${limit}`)
+}
+
+/** Stage one file (repo-relative), or everything when `file` is omitted. */
+export function gitStage(dir: string, file?: string): Promise<{ ok: true }> {
+  return post('git-stage', { path: dir, file })
+}
+
+export function gitUnstage(dir: string, file?: string): Promise<{ ok: true }> {
+  return post('git-unstage', { path: dir, file })
+}
+
+/** Restore a tracked file's worktree content from the index. */
+export function gitDiscard(dir: string, file: string): Promise<{ ok: true }> {
+  return post('git-discard', { path: dir, file })
+}
+
+export function gitCommit(dir: string, message: string): Promise<{ ok: true; output: string }> {
+  return post('git-commit', { path: dir, message })
+}
+
+/** Read one file from the host as text (used to sync buffers after a git restore). */
+export async function hostReadFile(path: string): Promise<string> {
+  if (!BRIDGE) throw new Error('Host folders are only available from the dev server')
+  const res = await fetch(`${BASE}/api/host/read?path=${encodeURIComponent(path)}`)
+  if (!res.ok) throw new Error(res.statusText || `HTTP ${res.status}`)
+  return res.text()
+}
