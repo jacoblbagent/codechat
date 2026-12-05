@@ -838,7 +838,8 @@ function gitDisplayName(path: string): { base: string; dir: string } {
 function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
   const wsPath = repoToWs(entry.path)
   const display = wsPath ?? entry.path
-  const { base, dir } = gitDisplayName(display)
+  const isDir = display.endsWith('/')
+  const { base, dir } = gitDisplayName(isDir ? display.slice(0, -1) : display)
   const letter = kind === 'worktree' && entry.status === 'U' ? 'U' : entry.status
 
   const row = document.createElement('div')
@@ -856,7 +857,7 @@ function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
 
   const icon = document.createElement('span')
   icon.className = 'row-icon'
-  icon.innerHTML = fileIcon(base)
+  icon.innerHTML = isDir ? folderIcon(false) : fileIcon(base)
 
   const name = document.createElement('span')
   name.className = 'scm-name'

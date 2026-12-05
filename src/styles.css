@@ -409,6 +409,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .scm-empty p { margin: 0; }
 .scm-list { display: flex; flex-direction: column; }
 .scm-file {
+  position: relative;
   display: flex; align-items: center; gap: 5px;
   height: var(--row); padding: 0 6px 0 3px;
   cursor: pointer; font-size: 13px; color: var(--fg);
@@ -417,9 +418,19 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .scm-file svg { display: block; }
 .scm-mark { flex: none; width: 12px; text-align: center; font: 600 11px var(--mono); color: var(--yellow); }
 .scm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scm-dir { color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scm-actions { margin-left: 6px; display: flex; gap: 2px; flex: none; opacity: 0; }
+.scm-dir { flex: 1 1 auto; min-width: 0; color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Actions overlay the stats slot on hover instead of reserving permanent
+   width — the row's free space belongs to the path text. */
+.scm-actions {
+  position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+  display: flex; gap: 2px; align-items: center;
+  padding: 2px 2px 2px 14px;
+  border-radius: 4px;
+  background: linear-gradient(to right, transparent, var(--bg-side) 30%);
+  opacity: 0; transition: opacity 120ms ease;
+}
 .scm-file:hover .scm-actions, .scm-file:focus-within .scm-actions { opacity: 1; }
+.scm-file:hover .scm-stat, .scm-file:focus-within .scm-stat { visibility: hidden; }
 /* The stat pushes the row's tail right; the action buttons reserve their space
    (opacity, not display) so hovering a row moves nothing. */
 .scm-stat { display: flex; gap: 5px; flex: none; margin-left: auto; font: 11px var(--mono); }
