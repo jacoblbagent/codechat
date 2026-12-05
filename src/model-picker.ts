@@ -3,22 +3,21 @@
  * and the `codechat.model` row in Settings. One component, so the two can never
  * disagree about what is selectable.
  *
- * It is a popover rather than a `<select>` because the catalogue is ~465
- * entries; a native dropdown of that size is a scrollbar with a search box
- * bolted on, which is what this already is.
+ * It is a popover rather than a `<select>` because the catalogue is a
+ * scrollable list with a search box bolted on, which is what this is.
  */
 
 import {
   cachedModels,
   FALLBACK_MODELS,
   formatContext,
-  formatPrice,
+  formatSize,
   loadModels,
   recentModels,
   rememberModel,
   searchModels,
   shortModelName,
-  type OpenRouterModel,
+  type OllamaModel,
 } from './models'
 
 export interface ModelPickerDeps {
@@ -40,16 +39,14 @@ export class ModelPicker {
   private deps: ModelPickerDeps
   private pop: HTMLElement
   private search: HTMLInputElement
-  private freeBox: HTMLInputElement
   private list: HTMLElement
   private foot: HTMLElement
 
-  private models: OpenRouterModel[] | null = null
+  private models: OllamaModel[] | null = null
   private loading = false
   private error = ''
   private open = false
   private query = ''
-  private freeOnly = false
 
   constructor(anchor: HTMLElement, deps: ModelPickerDeps) {
     this.anchor = anchor
@@ -76,17 +73,7 @@ export class ModelPicker {
     })
     this.search.addEventListener('keydown', (e) => this.onKey(e))
 
-    const free = document.createElement('label')
-    free.className = 'mp-free'
-    this.freeBox = document.createElement('input')
-    this.freeBox.type = 'checkbox'
-    this.freeBox.addEventListener('change', () => {
-      this.freeOnly = this.freeBox.checked
-      this.renderList()
-    })
-    free.append(this.freeBox, document.createTextNode('Free'))
-
-    head.append(this.search, free)
+    head.append(this.search)
 
     this.list = document.createElement('div')
     this.list.className = 'mp-list'
@@ -168,8 +155,7 @@ export class ModelPicker {
     try {
       this.models = await loadModels()
     } catch (err) {
-      this.error = (err as Error).message || 'Could not load models'
-      // Keep the three known-good ids so the picker is still usable offline.
+      this.error = (err as Error).message || 'Could not reach Ollama'
       this.models = null
     }
     this.loading = false
@@ -257,7 +243,7 @@ export class ModelPicker {
     this.list.replaceChildren()
 
     if (this.loading) {
-      this.foot.textContent = 'Loading OpenRouter models…'
+      this.foot.textContent = 'Loading local models…'
       return
     }
 
@@ -265,23 +251,19 @@ export class ModelPicker {
     if (!all) {
       const note = document.createElement('div')
       note.className = 'mp-note'
-      note.textContent = this.error
-        ? `${this.error}. Showing the built-in list.`
-        : 'No models loaded yet.'
+      note.textContent = this.error || 'No models loaded yet.'
       this.list.appendChild(note)
       this.appendFallbackAndCustom()
       this.renderFoot(FALLBACK_MODELS.length)
       return
     }
 
-    const matches = searchModels(all, { query: this.query, freeOnly: this.freeOnly })
+    const matches = searchModels(all, { query: this.query })
 
     if (!matches.length && !this.customCandidate()) {
       const note = document.createElement('div')
       note.className = 'mp-note'
-      note.textContent = this.freeOnly
-        ? 'No free models match that search.'
-        : 'No models match that search.'
+      note.textContent = 'No local models match that search.'
       this.list.appendChild(note)
       this.renderFoot(0)
       return
@@ -296,16 +278,16 @@ export class ModelPicker {
       ? []
       : recentModels()
           .map((id) => all.find((m) => m.id === id))
-          .filter((m): m is OpenRouterModel => !!m && m.id !== current)
+          .filter((m): m is OllamaModel => !!m && m.id !== current)
 
     // A free-text id the catalogue does not contain is still selectable —
-    // OpenRouter keeps adding models and the cache is a day old at worst.
+    // a model may have just been pulled and the cache is a few minutes old.
     const custom = this.customCandidate()
     if (custom) this.list.appendChild(this.rowFor({ model: custom, custom: true }))
 
     let rendered = 0
     const shown = new Set<string>()
-    const push = (m: OpenRouterModel): void => {
+    const push = (m: OllamaModel): void => {
       if (rendered >= RENDER_CAP) return
       this.list.appendChild(this.rowFor({ model: m, current }))
       shown.add(m.id)
@@ -344,14 +326,14 @@ export class ModelPicker {
   }
 
   /** The typed text, when it looks like a model id we do not have. */
-  private customCandidate(): OpenRouterModel | null {
+  private customCandidate(): OllamaModel | null {
     const q = this.query.trim()
-    if (!q || !q.includes('/') || /\s/.test(q)) return null
+    if (!q || /\s/.test(q)) return null
     const known =
       this.models?.some((m) => m.id === q) ?? FALLBACK_MODELS.some((m) => m.id === q)
     // Shaped like a real entry so the row renderer needs no special case
-    // beyond the `custom` flag; the prices and context are simply unknown.
-    return known ? null : { id: q, name: q, context: 0, promptPrice: 0, completionPrice: 0, created: 0 }
+    // beyond the `custom` flag; the context is simply unknown.
+    return known ? null : { id: q, name: q, context: 0, size: 0, created: 0, parameterSize: '', quantization: '' }
   }
 
   private renderFoot(total: number, rendered = total): void {
@@ -376,7 +358,7 @@ export class ModelPicker {
   }
 
   private rowFor(opts: {
-    model: OpenRouterModel
+    model: OllamaModel
     current?: string
     custom?: boolean
   }): HTMLElement {
@@ -415,12 +397,15 @@ export class ModelPicker {
         ctx.title = `${model.context.toLocaleString()} token context window`
         right.appendChild(ctx)
       }
-      const price = document.createElement('span')
-      const free = model.promptPrice === 0 && model.completionPrice === 0
-      price.className = free ? 'mp-price is-free' : 'mp-price'
-      price.textContent = formatPrice(model)
-      price.title = free ? 'No charge per token' : `${formatPrice(model)} per 1M tokens (prompt/completion)`
-      right.appendChild(price)
+      const meta = [model.parameterSize, model.quantization, formatSize(model.size)]
+        .filter(Boolean)
+        .join(' · ')
+      if (meta) {
+        const size = document.createElement('span')
+        size.className = 'mp-price'
+        size.textContent = meta
+        right.appendChild(size)
+      }
     }
 
     if (model.id === opts.current) {

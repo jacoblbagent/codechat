@@ -4,7 +4,7 @@ import {
   streamChat,
   type ChatMessage,
   type ReasoningEffort,
-} from './deepseek'
+} from './ollama'
 import { shortModelName } from './models'
 import { copyText } from './clipboard'
 import { renderMarkdown } from './markdown'
@@ -22,7 +22,6 @@ export interface ChatContext {
 
 export interface ChatConfig {
   maxContextChars: number
-  apiKey: string
   model: string
   reasoning: ReasoningEffort
 }
@@ -38,7 +37,7 @@ export interface ChatDeps {
 }
 
 const SYSTEM_PROMPT = [
-  'You are DeepSeek, an expert programming assistant embedded in CodeChat —',
+  'You are a local model running through Ollama, embedded in CodeChat —',
   'a VS Code-style browser IDE. You help with the code in the user workspace.',
   '',
   'Rules:',
@@ -916,13 +915,6 @@ export class ChatPanel {
     const text = (preset ?? this.el.input.value).trim()
     if (!text) return
 
-    const { apiKey } = this.deps.getConfig()
-    if (!apiKey) {
-      this.pushSystem(session, 'No OpenRouter API key is set, so the request was not sent.')
-      this.pushAction(session, 'Set API key', () => this.deps.openSettings())
-      return
-    }
-
     const wireContent = this.buildUserContent(session, text)
     session.pinned = null // the attachment is consumed by the message it rode along with
     this.renderPin()
@@ -956,7 +948,6 @@ export class ChatPanel {
 
     try {
       await streamChat(history, {
-        apiKey,
         model: this.deps.getConfig().model,
         reasoning: this.deps.getConfig().reasoning,
         signal: session.controller.signal,
@@ -993,7 +984,7 @@ export class ChatPanel {
           session.turns.pop()
         }
         this.pushSystem(session, message)
-        if (err instanceof ApiError && (err.status === 401 || err.status === 402 || err.status === 403)) {
+        if (err instanceof ApiError && err.status === 0) {
           this.pushAction(session, 'Open settings', () => this.deps.openSettings())
         }
         this.setStatus(session, 'error')
@@ -1077,7 +1068,7 @@ export class ChatPanel {
     roleEl.innerHTML =
       turn.role === 'user'
         ? '<span class="who-user">You</span>'
-        : '<span class="who-ai">✦ DeepSeek</span>'
+        : '<span class="who-ai">✦ Ollama</span>'
 
     const actions = document.createElement('span')
     actions.className = 'msg-actions'

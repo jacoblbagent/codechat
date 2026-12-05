@@ -1,7 +1,7 @@
 import type { ChatPanel } from './chat'
 import { copyText } from './clipboard'
 import { renderMarkdown } from './markdown'
-import { DEFAULT_MODEL, type ReasoningEffort } from './deepseek'
+import { DEFAULT_MODEL, OLLAMA_BASE, type ReasoningEffort } from './ollama'
 import {
   defineTheme,
   editorOptions,
@@ -14,7 +14,6 @@ import {
   type ThemeName,
   uriFor,
 } from './monaco'
-import { CreditsRow } from './credits-ui'
 import { diffStat, type DiffStat } from './diff'
 import { clearLastDirectory, loadLastDirectory, saveLastDirectory } from './fs-handles'
 import { ModelPicker } from './model-picker'
@@ -52,11 +51,10 @@ import {
 import { installHostUi } from './host-ui'
 
 /* ══════════════════════════════════════════════════════════════
-   Settings + UI state (localStorage only — nothing leaves the browser)
+   Settings + UI state (localStorage only — keys never leave this browser)
    ══════════════════════════════════════════════════════════════ */
 
 interface Settings {
-  apiKey: string
   model: string
   reasoning: ReasoningEffort
   /** VS Code core settings, keyed by their dotted id (e.g. 'editor.fontSize'). */
@@ -74,12 +72,11 @@ interface UiState {
 const SETTINGS_KEY = 'codechat.settings.v1'
 const UI_KEY = 'codechat.ui.v1'
 
-const ENV_KEY = (import.meta.env.VITE_OPENROUTER_API_KEY as string | undefined) ?? ''
-
 const REASONING_LEVELS: ReasoningEffort[] = ['off', 'low', 'medium', 'high']
 
+const fallback: Settings = { model: DEFAULT_MODEL, reasoning: 'off', core: {} }
+
 function loadSettings(): Settings {
-  const fallback: Settings = { apiKey: ENV_KEY, model: DEFAULT_MODEL, reasoning: 'off', core: {} }
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
     if (!raw) return fallback
@@ -2841,10 +2838,6 @@ function createFileFromCode(code: string, lang: string): void {
   }
 }
 
-/* The credits row is built with the settings page (via its `liveInfo` hook) and
-   loaded when the page opens, so nothing is asked of OpenRouter at boot. */
-let creditsRow: CreditsRow | null = null
-
 /** The gear opens the settings page in the editor area, like VS Code. */
 function openSettings(): void {
   settingsJson?.close()
@@ -2852,9 +2845,6 @@ function openSettings(): void {
   settingsPage.open()
   settingsPage.refresh()
   syncSettingsButton()
-  // The balance is the one thing on the page that has to be asked for; it is
-  // loaded when the page opens rather than at boot, and cached for a minute.
-  void creditsRow?.load()
 }
 
 /** settings.json takes over the same editor area, so only one of them shows. */
@@ -2919,7 +2909,6 @@ void import('./chat').then(({ ChatPanel }) => {
   chat = new ChatPanel({
     getContext: chatContext,
     getConfig: () => ({
-      apiKey: settings.apiKey,
       model: settings.model,
       reasoning: settings.reasoning,
       maxContextChars: coreNumber('codechat.maxContextChars', 24000),
@@ -4084,8 +4073,6 @@ window.addEventListener('keydown', (e) => {
 
 function getSetting(def: SettingDef): unknown {
   switch (def.id) {
-    case 'codechat.apiKey':
-      return settings.apiKey
     case 'codechat.model':
       return settings.model
     case 'codechat.reasoning':
@@ -4138,10 +4125,6 @@ function applySetting(def: SettingDef): void {
     return
   }
   switch (def.id) {
-    case 'codechat.apiKey':
-      // New key, new account — the cached balance is no longer ours.
-      void creditsRow?.keyChanged()
-      break
     case 'codechat.model':
       chat?.refreshModelBadge()
       syncModelSurfaces()
@@ -4168,9 +4151,6 @@ function applySetting(def: SettingDef): void {
 /** Every settings write goes through here: store, persist, then apply. */
 function setSetting(def: SettingDef, value: unknown): void {
   switch (def.id) {
-    case 'codechat.apiKey':
-      settings = { ...settings, apiKey: String(value) }
-      break
     case 'codechat.model':
       settings = { ...settings, model: String(value) || DEFAULT_MODEL }
       break
@@ -4267,13 +4247,6 @@ const settingsPage = new SettingsPage({
       btn.title = settings.model
     }
   },
-  // A read-only row: the page hands over a slot and we mount the credits block.
-  liveInfo: (_def, host) => {
-    creditsRow = new CreditsRow({ getKey: () => settings.apiKey })
-    host.appendChild(creditsRow.element)
-    // Redraw only — `load()` is what fetches, and the page calls it on open.
-    return () => creditsRow?.sync()
-  },
 })
 
 document.getElementById('btn-open-settings')?.addEventListener('click', () => {
@@ -4314,9 +4287,13 @@ renderTree()
 renderTabs()
 setView('explorer')
 
-if (!settings.apiKey) {
-  toast('Add your OpenRouter API key in Settings to start chatting', 'info', 6000)
-}
+// Ollama is the only backend; say so at boot when it is not reachable.
+void fetch(`${OLLAMA_BASE}/api/tags`).then(
+  (res) => {
+    if (!res.ok) toast(`Ollama answered ${res.status} — chat may not work`, 'info', 6000)
+  },
+  () => toast(`Ollama not reachable at ${OLLAMA_BASE} — start it to use chat`, 'info', 6000),
+)
 
 // Then, if a real folder was open last time, put it back over it — the starter
 // loads first so the IDE is usable immediately either way. A host-bridge folder

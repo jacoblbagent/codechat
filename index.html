@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>CodeChat — Browser IDE</title>
-    <meta name="description" content="A VS Code-style browser IDE built on Monaco with a toggleable right-side DeepSeek chat panel." />
+    <meta name="description" content="A VS Code-style browser IDE built on Monaco with a toggleable right-side chat panel backed by local Ollama models." />
 
     <!-- Resolve the theme and the saved pane layout before the first paint, so
          the shell never flashes the wrong palette, the default pane widths or
@@ -282,7 +282,7 @@
             <div id="editor"></div>
             <div class="welcome" id="welcome">
               <h1>CodeChat</h1>
-              <p class="muted">A VS Code-style editor in your browser, with DeepSeek on the right.</p>
+              <p class="muted">A VS Code-style editor in your browser, with local Ollama models on the right.</p>
               <ul class="welcome-list">
                 <li><kbd>Ctrl</kbd><kbd>P</kbd> Quick open a file</li>
                 <li><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>C</kbd> Toggle the AI chat panel</li>
@@ -328,8 +328,7 @@
               </div>
               <p class="sj-note">
                 Every setting, as text — edits apply as you type, and the Settings UI updates
-                this file. It contains your OpenRouter API key in plain text and lives in this
-                browser only.
+                this file. Your settings live in this browser only.
               </p>
               <div class="sj-host" id="sj-host"></div>
             </div>
@@ -449,7 +448,7 @@
         <span class="sb-item" id="sb-indent">Spaces: 2</span>
         <span class="sb-item" id="sb-encoding">UTF-8</span>
         <span class="sb-item" id="sb-lang">Plain Text</span>
-        <span class="sb-item sb-ai" id="sb-ai" title="Toggle AI chat">✦ DeepSeek</span>
+        <span class="sb-item sb-ai" id="sb-ai" title="Toggle AI chat">✦ Ollama</span>
       </footer>
     </div>
 

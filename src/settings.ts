@@ -46,13 +46,7 @@ export interface SettingDef {
    * The settings page renders whatever the host mounts for this key (see
    * `SettingsUiDeps.liveSelect`); without one the row degrades to a text field.
    */
-  optionsSource?: 'openrouter-models'
-  /**
-   * A read-only row that reports something rather than setting it. The host
-   * mounts whatever it wants for this key (see `SettingsUiDeps.liveInfo`); the
-   * row gets no reset arrow and is never "modified".
-   */
-  infoSource?: 'openrouter-credits'
+  optionsSource?: 'ollama-models'
   /** Password fields get a Clear button. */
   clearable?: boolean
   /** Long single-line values (a font stack) get a wider field. */
@@ -410,16 +404,10 @@ export const SETTING_GROUPS: SettingGroup[] = [
     label: 'CodeChat',
     scope: 'app',
     settings: [
-      s('codechat.apiKey', 'OpenRouter API key',
-        'Kept in this browser only — never bundled or committed.',
-        'password', '', { placeholder: 'sk-or-v1-…', clearable: true }),
-      s('codechat.credits', 'Credits',
-        'What your OpenRouter account has left, read with the key above.',
-        'info', '', { infoSource: 'openrouter-credits' }),
       sel('codechat.model', 'Model',
-        'The model the chat panel talks to. The list is every model OpenRouter currently offers.',
-        'deepseek/deepseek-v4.1-flash', [],
-        { optionsSource: 'openrouter-models', allowCustom: true, placeholder: 'vendor/model-id' }),
+        'The model the chat panel talks to. The list is every model pulled into the local Ollama daemon.',
+        'qwen3.6-27b:latest-ctx81920', [],
+        { optionsSource: 'ollama-models', allowCustom: true, placeholder: 'model:tag' }),
       sel('codechat.reasoning', 'Thinking level',
         'How much reasoning the model does before answering. Off sends no reasoning fields at all.',
         'off', [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]),

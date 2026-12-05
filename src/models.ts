@@ -1,60 +1,49 @@
 /**
- * The OpenRouter model catalogue.
+ * The local Ollama model catalogue.
  *
- * `GET /api/v1/models` is public — it needs no key — and returns every model
- * the router will accept. We fetch it once, keep a small projection of it in
- * `localStorage`, and serve the picker from that. The wire response is ~750 KB;
- * the projection we keep is a fraction of that, and it is only ever read from
- * this device.
- *
- * Nothing here throws. A picker that renders an error row is better than a
- * picker that breaks the page, and there is no console to explain a rejection.
+ * `GET /api/tags` on the local daemon lists the models pulled on this machine.
+ * The list is small and local, so there is nothing to project heavily — we keep
+ * the id and the context length and show everything.
  */
 
-export interface OpenRouterModel {
-  /** The value actually sent as `model`, e.g. `deepseek/deepseek-v4.1-flash`. */
+import { OLLAMA_BASE } from './ollama'
+
+export interface OllamaModel {
+  /** The value actually sent as `model`, e.g. `qwen3.6-27b:latest-ctx81920`. */
   id: string
-  /** OpenRouter's display name, e.g. `DeepSeek: DeepSeek V4.1 Flash`. */
+  /** Display name — Ollama's model tag is already the human name. */
   name: string
-  /** Context window in tokens, or 0 when the provider does not publish one. */
+  /** Context window in tokens, or 0 when unknown. */
   context: number
-  /** USD per 1M prompt tokens. 0 means free. */
-  promptPrice: number
-  /** USD per 1M completion tokens. */
-  completionPrice: number
+  /** On-disk size in bytes, or 0 when unknown. */
+  size: number
   /** Unix seconds, used to sort newest-first. */
   created: number
+  /** Parameter size label as reported by Ollama, e.g. `27.8B`. */
+  parameterSize: string
+  /** Quantisation level, e.g. `Q4_K_M`. */
+  quantization: string
 }
 
-const MODELS_ENDPOINT = 'https://openrouter.ai/api/v1/models'
-const CACHE_KEY = 'codechat.models.v2'
+const CACHE_KEY = 'codechat.ollama.models.v1'
 const RECENT_KEY = 'codechat.models.recent.v1'
 const RECENT_MAX = 6
-/** A day. The list grows slowly and a stale list is harmless. */
-const TTL_MS = 24 * 60 * 60 * 1000
+/** A few minutes: the catalogue only changes when the user pulls a model. */
+const TTL_MS = 5 * 60 * 1000
 
-/**
- * The three DeepSeek models this app shipped with, used only when the network
- * is unavailable *and* nothing is cached. They are real ids, so the picker is
- * still usable offline — it just cannot show the other 460-odd.
- */
-export const FALLBACK_MODELS: OpenRouterModel[] = [
-  { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek: V4.1 Flash', context: 0, promptPrice: 0, completionPrice: 0, created: 0 },
-  { id: 'deepseek/deepseek-chat', name: 'DeepSeek: Chat', context: 0, promptPrice: 0, completionPrice: 0, created: 0 },
-  { id: 'deepseek/deepseek-r1', name: 'DeepSeek: R1', context: 0, promptPrice: 0, completionPrice: 0, created: 0 },
-]
+/** No fallback catalogue: the daemon either answers or it doesn't. */
+export const FALLBACK_MODELS: OllamaModel[] = []
 
-/** Short badge text for the panel header, e.g. `v4.1-flash`. */
+/** Short badge text for the panel header. */
 export function shortModelName(id: string): string {
-  const tail = id.split('/').pop() ?? id
-  return tail.replace(/^deepseek-/, '')
+  return id
 }
 
 /* ── cache ──────────────────────────────────────────────────── */
 
 interface Cache {
   ts: number
-  models: OpenRouterModel[]
+  models: OllamaModel[]
 }
 
 function readCache(): Cache | null {
@@ -69,7 +58,7 @@ function readCache(): Cache | null {
   }
 }
 
-function writeCache(models: OpenRouterModel[]): void {
+function writeCache(models: OllamaModel[]): void {
   try {
     localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), models }))
   } catch {
@@ -77,42 +66,40 @@ function writeCache(models: OpenRouterModel[]): void {
   }
 }
 
-/** Whatever we can serve right now without touching the network. */
-export function cachedModels(): OpenRouterModel[] | null {
+/** Whatever we can serve right now without touching the daemon. */
+export function cachedModels(): OllamaModel[] | null {
   return readCache()?.models ?? null
 }
 
 /* ── fetch ──────────────────────────────────────────────────── */
 
 interface WireModel {
-  id?: unknown
   name?: unknown
-  created?: unknown
-  context_length?: unknown
-  pricing?: { prompt?: unknown; completion?: unknown }
+  modified_at?: unknown
+  size?: unknown
+  details?: {
+    context_length?: unknown
+    parameter_size?: unknown
+    quantization_level?: unknown
+  }
 }
 
-/** Dollars per token as a string -> dollars per million as a number. */
-function perMillion(value: unknown): number {
-  const n = Number(value)
-  return Number.isFinite(n) && n > 0 ? n * 1_000_000 : 0
-}
-
-function project(raw: WireModel[]): OpenRouterModel[] {
-  const out: OpenRouterModel[] = []
+function project(raw: WireModel[]): OllamaModel[] {
+  const out: OllamaModel[] = []
   for (const m of raw) {
-    if (typeof m?.id !== 'string' || !m.id) continue
-    const ctx = Number(m.context_length)
+    if (typeof m?.name !== 'string' || !m.name) continue
+    const ctx = Number(m.details?.context_length)
     out.push({
-      id: m.id,
-      name: typeof m.name === 'string' && m.name ? m.name : m.id,
+      id: m.name,
+      name: m.name,
       context: Number.isFinite(ctx) && ctx > 0 ? ctx : 0,
-      promptPrice: perMillion(m.pricing?.prompt),
-      completionPrice: perMillion(m.pricing?.completion),
-      created: Number(m.created) || 0,
+      size: Number(m.size) || 0,
+      created: Math.floor(Date.parse(String(m.modified_at ?? '')) / 1000) || 0,
+      parameterSize: typeof m.details?.parameter_size === 'string' ? m.details.parameter_size : '',
+      quantization: typeof m.details?.quantization_level === 'string' ? m.details.quantization_level : '',
     })
   }
-  // Newest first — the same order OpenRouter's own catalogue opens with.
+  // Newest first — what was pulled recently is what is likely wanted.
   out.sort((a, b) => b.created - a.created || a.id.localeCompare(b.id))
   return out
 }
@@ -120,26 +107,26 @@ function project(raw: WireModel[]): OpenRouterModel[] {
 export class ModelsError extends Error {}
 
 /**
- * Load the catalogue. Resolves from cache when it is fresh, otherwise fetches.
- * A failed fetch with a stale cache resolves with the stale list rather than
- * throwing — showing yesterday's models beats showing none.
+ * Load the catalogue. Resolves from cache when it is fresh, otherwise queries
+ * the daemon. A failed fetch with a stale cache resolves with the stale list
+ * rather than throwing.
  */
-export async function loadModels(force = false): Promise<OpenRouterModel[]> {
+export async function loadModels(force = false): Promise<OllamaModel[]> {
   const cache = readCache()
   if (!force && cache && Date.now() - cache.ts < TTL_MS) return cache.models
 
   try {
-    const res = await fetch(MODELS_ENDPOINT, { headers: { Accept: 'application/json' } })
-    if (!res.ok) throw new ModelsError(`OpenRouter returned ${res.status}`)
-    const body = (await res.json()) as { data?: WireModel[] }
-    const models = project(Array.isArray(body?.data) ? body.data : [])
-    if (!models.length) throw new ModelsError('OpenRouter returned no models')
+    const res = await fetch(`${OLLAMA_BASE}/api/tags`, { headers: { Accept: 'application/json' } })
+    if (!res.ok) throw new ModelsError(`Ollama returned ${res.status}`)
+    const body = (await res.json()) as { models?: WireModel[] }
+    const models = project(Array.isArray(body?.models) ? body.models : [])
+    if (!models.length) throw new ModelsError('Ollama has no models pulled yet — try `ollama pull <name>`')
     writeCache(models)
     return models
   } catch (err) {
     if (cache) return cache.models
     if (err instanceof ModelsError) throw err
-    throw new ModelsError('Could not reach OpenRouter')
+    throw new ModelsError(`Could not reach Ollama at ${OLLAMA_BASE}`)
   }
 }
 
@@ -167,38 +154,30 @@ export function rememberModel(id: string): void {
 
 export interface ModelFilter {
   query?: string
-  freeOnly?: boolean
 }
 
 /**
- * Rank matches: exact id, then id-starts-with, then name-starts-with, then
- * anything else that matches — so typing `deepseek` puts the DeepSeek models
- * above a model whose *description* happens to mention them.
+ * Rank matches: exact id, then id-starts-with, then anything else that
+ * matches — so typing `qwen` puts the Qwen models on top.
  */
 export function searchModels(
-  models: OpenRouterModel[],
-  { query = '', freeOnly = false }: ModelFilter = {},
-): OpenRouterModel[] {
+  models: OllamaModel[],
+  { query = '' }: ModelFilter = {},
+): OllamaModel[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const hits: { model: OpenRouterModel; rank: number }[] = []
+  const hits: { model: OllamaModel; rank: number }[] = []
 
   for (const model of models) {
-    if (freeOnly && model.promptPrice > 0) continue
     const id = model.id.toLowerCase()
-    const name = model.name.toLowerCase()
-    const hay = `${id} ${name}`
-
     let rank = 3
-    if (terms.every((t) => hay.includes(t))) {
+    if (terms.every((t) => id.includes(t))) {
       const q = terms.join(' ')
       if (id === q) rank = 0
-      else if (terms.every((t) => id.includes(t))) rank = 1
-      else if (terms.every((t) => name.includes(t))) rank = 2
+      else if (terms.every((t) => id.startsWith(t)) || id.startsWith(q)) rank = 1
       hits.push({ model, rank })
     }
   }
 
-  // Preserve the catalogue's newest-first order inside each rank.
   hits.sort((a, b) => a.rank - b.rank)
   return hits.map((h) => h.model)
 }
@@ -213,15 +192,14 @@ export function formatContext(tokens: number): string {
   return String(tokens)
 }
 
-/** `0` -> `free`; otherwise `$0.27/M in · $1.10/M out`. */
-export function formatPrice(model: OpenRouterModel): string {
-  if (model.promptPrice === 0 && model.completionPrice === 0) return 'free'
-  const money = (n: number): string => (n < 1 ? `$${n.toFixed(2)}` : `$${Math.round(n * 100) / 100}`)
-  return `${money(model.promptPrice)}/${money(model.completionPrice)}`
+/** `17.4 GB` for the on-disk size. */
+export function formatSize(bytes: number): string {
+  if (!bytes) return ''
+  const gb = bytes / 1e9
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
 }
 
-/** The vendor half of an id, title-cased for a group heading. */
+/** The family half is gone — Ollama ids have no vendor prefix; keep as-is. */
 export function vendorOf(id: string): string {
-  const head = id.split('/')[0] ?? ''
-  return head || 'other'
+  return id.split(':')[0] ?? id
 }

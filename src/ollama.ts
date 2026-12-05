@@ -1,10 +1,17 @@
 /**
- * DeepSeek client — talks to DeepSeek v4.1 Flash through the OpenRouter
- * chat-completions endpoint with server-sent-event streaming.
+ * Ollama client — talks to the local Ollama daemon through its
+ * OpenAI-compatible chat-completions endpoint with server-sent-event
+ * streaming. No key, no cloud: the model runs on this machine.
+ *
+ * The base URL defaults to localhost:11434 and can be overridden with
+ * VITE_OLLAMA_URL at build time.
  */
 
-export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash'
-export const ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions'
+export const OLLAMA_BASE =
+  (import.meta.env.VITE_OLLAMA_URL as string | undefined)?.replace(/\/+$/, '') ??
+  'http://localhost:11434'
+
+export const DEFAULT_MODEL = 'qwen3.6-27b:latest-ctx81920'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -15,7 +22,6 @@ export interface ChatMessage {
 export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high'
 
 export interface StreamOptions {
-  apiKey: string
   model?: string
   temperature?: number
   /** How much reasoning the model should do before answering. */
@@ -29,7 +35,7 @@ export class ApiError extends Error {
   status: number
   detail: string
   constructor(status: number, detail: string) {
-    super(`OpenRouter ${status}: ${detail}`)
+    super(`Ollama ${status}: ${detail}`)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
@@ -40,21 +46,14 @@ function describe(status: number, body: string): string {
   let msg = body
   try {
     const parsed = JSON.parse(body)
-    msg = parsed?.error?.message ?? parsed?.message ?? body
+    msg = parsed?.error?.message ?? parsed?.message ?? parsed?.error ?? body
+    if (typeof msg !== 'string') msg = JSON.stringify(msg)
   } catch {
     /* body wasn't JSON */
   }
   switch (status) {
-    case 401:
-      return `Invalid API key — set your OpenRouter key in the Settings view. (${msg})`
-    case 402:
-      return `Out of OpenRouter credits for this key. (${msg})`
-    case 403:
-      return `This key is not permitted to use the requested model. (${msg})`
     case 404:
-      return `Model not found on OpenRouter — check the model id. (${msg})`
-    case 429:
-      return `Rate limited by OpenRouter. Wait a moment and retry. (${msg})`
+      return `Model not found — pull it with \`ollama pull\` or pick another one. (${msg})`
     default:
       return msg || `Request failed with status ${status}`
   }
@@ -65,7 +64,6 @@ export async function streamChat(messages: ChatMessage[], opts: StreamOptions): 
   // 0.2 is the app's fixed sampling temperature: the Settings view deliberately
   // exposes no control for it, so this default is the single source of truth.
   const {
-    apiKey,
     model = DEFAULT_MODEL,
     temperature = 0.2,
     reasoning = 'off',
@@ -74,29 +72,23 @@ export async function streamChat(messages: ChatMessage[], opts: StreamOptions): 
     onReasoning,
   } = opts
 
-  if (!apiKey) {
-    throw new ApiError(401, 'No API key configured.')
-  }
-
-  // OpenRouter's unified reasoning knob. 'off' adds nothing at all, so the
-  // default request shape is exactly what it was before this existed.
   const body: Record<string, unknown> = { model, messages, temperature, stream: true }
   if (reasoning !== 'off') {
     body.reasoning = { effort: reasoning }
-    body.include_reasoning = true
   }
 
-  const res = await fetch(ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-      'HTTP-Referer': location.origin,
-      'X-Title': 'CodeChat',
-    },
-    body: JSON.stringify(body),
-    signal,
-  })
+  let res: Response
+  try {
+    res = await fetch(`${OLLAMA_BASE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err
+    throw new ApiError(0, `Could not reach Ollama at ${OLLAMA_BASE} — is the daemon running?`)
+  }
 
   if (!res.ok) {
     const body = await res.text().catch(() => '')
@@ -117,13 +109,15 @@ export async function streamChat(messages: ChatMessage[], opts: StreamOptions): 
     try {
       const json = JSON.parse(payload)
       if (json.error) {
-        throw new ApiError(json.error?.code ?? 500, json.error?.message ?? 'Stream error')
+        const msg = typeof json.error === 'string' ? json.error : json.error?.message ?? 'Stream error'
+        throw new ApiError(json.error?.code ?? 500, msg)
       }
       const delta = json.choices?.[0]?.delta
       if (!delta) return false
       if (typeof delta.content === 'string' && delta.content) onDelta(delta.content)
-      if (typeof delta.reasoning === 'string' && delta.reasoning && onReasoning) {
-        onReasoning(delta.reasoning)
+      const reasoningDelta = delta.reasoning ?? delta.reasoning_content
+      if (typeof reasoningDelta === 'string' && reasoningDelta && onReasoning) {
+        onReasoning(reasoningDelta)
       }
     } catch (err) {
       if (err instanceof ApiError) throw err
@@ -145,6 +139,5 @@ export async function streamChat(messages: ChatMessage[], opts: StreamOptions): 
   if (buffer) handleLine(buffer)
 }
 
-/* The model catalogue lives in `models.ts` — it is fetched from OpenRouter
-   rather than hard-coded here. `DEFAULT_MODEL` stays put: it is the id the
-   request falls back to when the user has not chosen one. */
+/* The model catalogue lives in `models.ts` — it is read from the local Ollama
+   daemon rather than hard-coded here. */

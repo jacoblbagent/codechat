@@ -2,7 +2,7 @@
 
 A VS Code-style IDE that runs entirely in the browser — built on **Monaco** (the editor
 that powers VS Code) — with a **toggleable right-side chat panel** wired to
-**DeepSeek v4.1 Flash** through OpenRouter.
+**local Ollama models** — nothing leaves the machine.
 
 **🔗 Live:** https://jacoblbagent.github.io/codechat/
 
@@ -24,18 +24,15 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   a coloured gutter plus a reset arrow when it differs from the default. **All / VS Code /
   CodeChat** chips above the list narrow it to one half of the catalogue, with a count on
   each, and they stack with the search rather than replacing it. The CodeChat
-  section also carries a read-only **Credits** row: your remaining balance, what this key
-  has spent, today's and this month's usage, and a Refresh button. It is fetched when the
-  page opens (cached for a minute), never at boot, and the request goes to OpenRouter with
-  the same key the chat uses — nowhere else.
+  section holds the model picker, the thinking level and the context cap — there are no
+  keys, because Ollama needs none.
 - **`settings.json`** — the `{ }` button in the settings header opens the same settings as
   text, under VS Code's own ids (`"editor.fontSize"`, `"codechat.model"`). Both directions
   are live: editing the file applies as you type, and changing a setting anywhere else
   rewrites just those lines, leaving your own indentation, key order and blank lines alone.
   A key you delete goes back to its default; broken JSON applies nothing and keeps your
   text; an unknown key, or a value of the wrong type, is skipped and named in the header.
-  It holds your OpenRouter key in plain text and is stored in this browser with the rest of
-  your settings — the header says so.
+  It holds only local settings — there are no keys to leak.
 - **A real project to open with** — the IDE boots on the source of **Moto Pass**, the
   motocross annual-pass app: 179 files of React, Express, Prisma and SCSS across `web/`
   and `server/`, opening on `web/src/App.tsx`. It is the project's actual code, not a
@@ -79,9 +76,9 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
     workflow a browser can honour — staging, commits with a snapshot, history and restore —
     recorded in `localStorage` per workspace. No `.git` directory is written, nothing is
     pushed, and there are no branches or diffs.
-- **Chat panel** — streaming responses from any OpenRouter model (default
-  `deepseek/deepseek-v4.1-flash`), toggled with `Ctrl+Alt+C`, resizable by dragging
-  its edge.
+- **Chat panel** — streaming responses from any model pulled into the local **Ollama**
+  daemon (default `qwen3.6-27b:latest-ctx81920`), toggled with `Ctrl+Alt+C`, resizable
+  by dragging its edge.
   - **One composer card.** Everything the next message is made of sits in a single
     frame at the bottom of the panel: the context switches and their meter along
     the top, the box you type in beneath them with an icon send button, and the
@@ -114,19 +111,16 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
     whole file and the live selection are always sent, so nothing here is a
     switch; a message with nothing to attach says so.
   - pick a **thinking level** (Off / Low / Medium / High) next to the composer,
-    sent to OpenRouter as a reasoning effort; the reasoning it produces streams
+    sent as a reasoning effort; the reasoning it produces streams
     into a collapsible panel above the answer. Left at **Off**, no reasoning
     fields are sent at all,
-  - **choose the model** from the live OpenRouter catalogue. Click the model
-    badge in the panel header (or the *Model* row in Settings) and you get a
-    searchable list of every model OpenRouter currently offers — 465 of them at
-    the time of writing — with each one's context window and price per million
-    tokens, a **Free** filter, your recently used models, and the model in force
-    pinned to the top so the list always shows what is selected. The catalogue
-    comes from `GET https://openrouter.ai/api/v1/models` (public — it needs no
-    key), is cached for a day, and falls back to a short built-in list with a
-    **Retry** if the network is down. An id OpenRouter adds after your cache was
-    written can still be typed in directly,
+  - **choose the model** from the models pulled into your local Ollama daemon.
+    Click the model badge in the panel header (or the *Model* row in Settings) and
+    you get a searchable list — each one's context window, parameter size,
+    quantisation and on-disk size, your recently used models, and the model in
+    force pinned to the top. The list comes from `GET http://localhost:11434/api/tags`,
+    is cached for five minutes, and an id you type that is not in the list is used
+    anyway — pull it with `ollama pull` and retry,
   - run slash commands: `/explain`, `/fix`, `/tests`, `/refactor`, `/docs`.
 - **Syntax diagnostics** in the status bar for open files (semantic analysis is off — a
   browser tab has no `node_modules`).
@@ -180,12 +174,14 @@ npm install
 npm run dev      # http://localhost:5176
 ```
 
-Then open **Settings** (`Ctrl+,`, or the gear in the title bar) and paste an OpenRouter
-API key into the **CodeChat** section. The key is kept in `localStorage` only — it is
-never bundled or committed.
-
-Prefer to bake one in for local use? Copy `.env.example` to `.env.local` and set
-`VITE_OPENROUTER_API_KEY` — useful for a private deploy, never for a public one.
+Then make sure the **Ollama** daemon is running and has at least one model pulled
+(`ollama serve`, `ollama pull qwen3.6-27b:latest-ctx81920`). No keys, no accounts —
+the chat talks to `http://localhost:11434` and nothing leaves the machine. The
+daemon's origin must be allowed: Ollama allows `localhost` origins by default, and
+the published GitHub Pages build can only reach your daemon if you set
+`OLLAMA_ORIGINS=https://jacoblbagent.github.io` when starting it.
+Override the endpoint with `VITE_OLLAMA_URL` at build time if your daemon lives
+elsewhere (e.g. another host on your LAN or tailnet).
 
 ## Commands
 
@@ -220,7 +216,7 @@ Pages on every push to `main`.
 
 - Vite + TypeScript (no UI framework)
 - `monaco-editor` with Vite `?worker` bundles for the JSON/CSS/HTML/TS language services
-- OpenRouter chat-completions API, SSE streaming via `fetch` + `ReadableStream`
+- Ollama chat-completions API (OpenAI-compatible), SSE streaming via `fetch` + `ReadableStream`
 - Ports: **dev 5176**, **preview 4176**
 
 ## Project layout
@@ -229,12 +225,10 @@ Pages on every push to `main`.
 index.html          full IDE shell (title bar → status bar)
 src/main.ts         app wiring: tabs, tree, commands, settings, layout
 src/chat.ts         chat panel: sessions, streaming, markdown rendering, code actions
-src/deepseek.ts     OpenRouter client (SSE) + the request shape
-src/credits.ts      OpenRouter balance: /api/v1/key + /api/v1/credits, cached
+src/ollama.ts       Ollama client (SSE) + the request shape
 src/scm.ts          staging area, commit records and their storage
 src/diff.ts         line-diff counts for the +12 −3 gutter
-src/credits-ui.ts   the read-only Credits row in Settings
-src/models.ts       the OpenRouter catalogue: fetch, cache, search, formatting
+src/models.ts       the local Ollama catalogue (/api/tags): fetch, cache, search, formatting
 src/model-picker.ts the searchable model picker (chat header + Settings)
 src/demo.ts         the unused bundled starter (Flowboard) as text, via ?raw imports
 src/settings.ts     settings catalogue (VS Code core + CodeChat)
@@ -263,12 +257,6 @@ demo/flowboard/     the legacy fallback starter, as real files (React + RTK Kanb
   each, with the file snapshots they captured). Clearing site data clears them, and they
   never leave the browser. A commit holds full file contents rather than diffs, which is
   what makes Restore a one-liner; if storage runs out the oldest commits are dropped first.
-- **The Credits row shows what the key is allowed to see.** `GET /api/v1/key` works with any
-  key and reports that key's own limit, remaining and usage. The *account* balance comes from
-  `GET /api/v1/credits`, which OpenRouter restricts to provisioning keys — with an ordinary
-  key the row says so and falls back to the key's own numbers. It deliberately does not ask
-  for the account balance unless the key is allowed to, because a rejected response would sit
-  in the browser console.
 - Chat sessions live in `localStorage`, so they are per-browser and cleared with site
   data. The last 20 are kept and each transcript is capped at its 60 most recent
   turns; if the origin is over quota the app falls back to saving only the session
@@ -278,10 +266,10 @@ demo/flowboard/     the legacy fallback starter, as real files (React + RTK Kanb
   `codechat.session.v1`; clearing site data forgets both, and nothing is uploaded. A handle
   the browser will no longer read — the folder was renamed, moved or unmounted — is dropped
   on the next load with a note, rather than offered again.
-- The model list is a **snapshot**: it is fetched once and cached for a day, so a model
-  released in the last few hours may be missing. Type its id in the picker and it will be
-  used anyway. Prices and context windows come from OpenRouter and are shown, not enforced
-  — nothing here checks that the model you pick supports the thinking level you set.
+- The model list is a **snapshot**: it is fetched once and cached for five minutes, so a
+  model you pulled a second ago may be missing. Type its id in the picker and it will be
+  used anyway. Context windows and sizes come from Ollama and are shown, not enforced —
+  nothing here checks that the model you pick supports the thinking level you set.
 
 ## License
 
