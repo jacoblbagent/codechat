@@ -25,8 +25,6 @@ import type { Plugin } from 'vite'
 import { confine, rootDir } from './host-fs-server'
 
 const MAX_SESSIONS = 8
-const isBinary = (data: unknown): boolean =>
-  Buffer.isBuffer(data) || data instanceof ArrayBuffer || ArrayBuffer.isView(data)
 
 export function hostPty(): Plugin {
   let sessions = 0
@@ -94,8 +92,10 @@ export function hostPty(): Plugin {
             ws.close()
           })
           ws.on('message', (data, isBinaryMsg) => {
-            if (isBinaryMsg || isBinary(data)) {
-              child.write(typeof data === 'string' ? data : Buffer.from(data as Buffer).toString('utf8'))
+            // ws hands us a Buffer for both frame types — trust only the opcode.
+            if (isBinaryMsg) {
+              const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
+              child.write(buf.toString('utf8'))
               return
             }
             try {
