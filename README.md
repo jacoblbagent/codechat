@@ -258,7 +258,7 @@ demo/flowboard/     the legacy fallback starter, as real files (React + RTK Kanb
   static site with no build toolchain beyond Vite.
 - The File System Access API is Chromium-only; Firefox/Safari users get the drag-and-drop
   and file-picker fallbacks.
-- No terminal and no extension host. Syntax highlighting covers ~30 languages; only
+- A terminal exists only on the dev server (Ctrl+`, a pty bridge); the static site has none, and no extension host. Syntax highlighting covers ~30 languages; only
   JSON/CSS/HTML/TS/JS get language-service features (completion, hover, syntax errors).
 - **Commits are this app's own records, not git.** They live in `localStorage` under
   `codechat.scm.v1`, keyed by workspace name (the 3 most recent workspaces, 30 commits
