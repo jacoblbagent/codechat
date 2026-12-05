@@ -418,7 +418,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .scm-file svg { display: block; }
 .scm-mark { flex: none; width: 12px; text-align: center; font: 600 11px var(--mono); color: var(--yellow); }
 .scm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scm-dir { flex: 1 1 auto; min-width: 0; color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scm-dir { flex: 1 1000 auto; min-width: 0; color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Actions overlay the stats slot on hover instead of reserving permanent
    width — the row's free space belongs to the path text. */
 .scm-actions {
