@@ -15,6 +15,14 @@ const ollamaProxy = {
     target: 'http://127.0.0.1:11434',
     changeOrigin: true,
     rewrite: (path: string) => path.replace(/^\/ollama/, ''),
+    // Ollama rejects POSTs whose Origin is not a loopback origin (403), which
+    // is what a tailnet page sends. The proxy is the server side of the
+    // conversation, so drop Origin entirely — same as a curl client.
+    configure: (proxy: { on: (event: string, cb: (req: { removeHeader: (name: string) => void }) => void) => void }) => {
+      proxy.on('proxyReq', (proxyReq) => {
+        proxyReq.removeHeader('origin')
+      })
+    },
   },
 }
 
