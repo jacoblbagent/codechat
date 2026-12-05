@@ -50,7 +50,7 @@ interface TreeFile {
   binary?: boolean
 }
 
-function rootDir(): string {
+export function rootDir(): string {
   const configured = process.env.CODECHAT_ROOT
   const base = configured ? path.resolve(configured) : os.homedir()
   try {
@@ -70,7 +70,7 @@ function within(root: string, candidate: string): boolean {
  * judged by its nearest existing parent, which is also where a symlink would
  * have to be for the escape to work.
  */
-function confine(root: string, input: string): string {
+export function confine(root: string, input: string): string {
   const target = path.resolve(root, input || '.')
   let real: string
   try {

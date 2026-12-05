@@ -288,6 +288,7 @@
                 <li><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>C</kbd> Toggle the AI chat panel</li>
                 <li><kbd>Ctrl</kbd><kbd>S</kbd> Save the active file</li>
                 <li><strong>Open Folder</strong> to edit real local files (Chrome/Edge)</li>
+                <li><kbd>Ctrl</kbd><kbd>`</kbd> Toggle the terminal</li>
                 <li><kbd>Ctrl</kbd><kbd>,</kbd> Open settings</li>
               </ul>
             </div>
@@ -351,6 +352,23 @@
               <div class="diff-editor" id="diff-editor"></div>
             </div>
           </div>
+
+            <!-- Integrated terminal (dev server only; hidden in static builds).
+                 Toggled with Ctrl+`. -->
+            <section class="terminal-panel is-hidden" id="terminal-panel" aria-label="Terminal">
+              <div class="terminal-grab" id="terminal-grab" role="separator" aria-orientation="horizontal" title="Drag to resize"></div>
+              <div class="terminal-head">
+                <span class="terminal-title">Terminal</span>
+                <span class="terminal-spacer"></span>
+                <button class="mini-btn" id="terminal-restart" title="Restart shell" aria-label="Restart shell">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8a5.4 5.4 0 0 1 9.3-3.7"/><path d="M12.2 1.9v3.1H9.1"/></svg>
+                </button>
+                <button class="mini-btn" id="terminal-close" title="Close terminal (Ctrl+`)" aria-label="Close terminal">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
+              </div>
+              <div class="terminal-host" id="terminal-host"></div>
+            </section>
         </main>
 
         <!-- Backdrop behind the mobile side-panel drawers -->

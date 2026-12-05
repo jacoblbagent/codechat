@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import { hostFs } from './host-fs-server'
+import { hostPty } from './host-pty'
 
 /**
  * `base` must match the GitHub Pages project path (https://<user>.github.io/codechat/).
@@ -21,7 +22,7 @@ export default defineConfig({
   base: process.env.VITE_BASE ?? '/codechat/',
   // Dev-only bridge to this machine's filesystem, so folders here can be
   // opened by path (and over Tailscale, where the picker browses the client).
-  plugins: [hostFs()],
+  plugins: [hostFs(), hostPty()],
   // Pre-bundle Monaco in dev: the raw ESM graph is ~170 modules / ~30MB and
   // every one paid a Vite transform + round trip on each cold boot.
   optimizeDeps: {

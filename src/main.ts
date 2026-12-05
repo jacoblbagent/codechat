@@ -3954,6 +3954,25 @@ function attachSelectionToChat(): void {
   else if (ui.chatCollapsed) setChatCollapsed(false)
 }
 
+// Ctrl+` toggles the integrated terminal. Capture phase: xterm and Monaco
+// see the key first otherwise, and the shell would get a stray backtick. The
+// terminal module is dev-only (it is the host bridge's pty), so it is pulled
+// in lazily behind import.meta.env.DEV — a static build never bundles it.
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.code !== 'Backquote') return
+  e.preventDefault()
+  e.stopPropagation()
+  if (!import.meta.env.DEV) {
+    toast('Terminal is only available on the dev server', 'info')
+    return
+  }
+  const cwd = hostRootOf(workspace.rootHandle)
+  void import('./terminal').then((m) => {
+    m.wireTerminal()
+    return m.toggleTerminal(cwd)
+  })
+}, true)
+
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey
 

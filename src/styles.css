@@ -607,6 +607,28 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 /* Editor area */
 .editor-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+
+/* Integrated terminal (dev server only). A bottom panel inside the editor
+   column, like VS Code's panel; the body scrolls and the grab strip resizes. */
+.terminal-panel {
+  flex: none; display: flex; flex-direction: column;
+  height: 240px; min-height: 120px;
+  border-top: 1px solid var(--border); background: var(--bg);
+}
+.terminal-grab { flex: none; height: 4px; cursor: row-resize; }
+.terminal-grab:hover { background: var(--blue); opacity: 0.6; }
+.terminal-head {
+  flex: none; height: 28px; display: flex; align-items: center; gap: 6px;
+  padding: 0 8px; border-bottom: 1px solid var(--border);
+}
+.terminal-title {
+  font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--fg-dim); user-select: none;
+}
+.terminal-spacer { flex: 1; }
+.terminal-host { flex: 1; min-height: 0; padding: 4px 4px 6px 8px; }
+.terminal-host .xterm { height: 100%; }
+.terminal-host .xterm-viewport { scrollbar-width: thin; }
 .tabs {
   display: flex; height: 35px; background: var(--bg-side); flex: none;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
