@@ -3602,6 +3602,8 @@ async function openLinkedFile(): Promise<boolean> {
     const { opened, skipped } = await loadHostTree(target.root)
     applyDirectory(opened, skipped, loadSession(workspace.rootName))
     openFile(target.path, true)
+    // Land with the file selected and scrolled into view in the explorer.
+    els.tree.querySelector('.row.is-active')?.scrollIntoView({ block: 'nearest' })
   } catch (err) {
     toast(`Could not open ${wanted}: ${(err as Error).message}`, 'err')
     return false

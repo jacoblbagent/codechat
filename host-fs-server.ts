@@ -449,7 +449,10 @@ async function route(
       if (!info.isFile()) throw Object.assign(new Error('Not a file'), { status: 400 })
       let repo = path.dirname(file)
       for (let dir = path.dirname(file); within(root, dir); dir = path.dirname(dir)) {
-        if (existsSync(path.join(dir, '.git'))) {
+        // A .git at the bridge root itself (home is a repo on this box) is not a
+        // project — stop there and hand back the file's own folder instead of
+        // loading the whole home tree as the workspace.
+        if (dir !== root && existsSync(path.join(dir, '.git'))) {
           repo = dir
           break
         }
