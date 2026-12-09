@@ -518,8 +518,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   width: 7px; height: 7px; border-radius: 50%; background: var(--fg);
   margin-left: auto; flex: none;
 }
-.row.q-hidden { display: none; }
-
 /* Indent guides — one 1px line per ancestor level, drawn at that level's twisty
    centre: rows sit at padding-left 6 + 12·d and the twisty is 14 wide, so the
    k-th ancestor's centre is 13 + 12·k. A repeating gradient every 12px over a
@@ -554,9 +552,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .btn-primary { background: var(--blue-btn); color: var(--on-accent); }
 .btn-primary:hover { background: var(--blue-btn-hover); }
 .btn-primary:disabled { opacity: 0.45; cursor: default; }
-.btn-ghost { background: transparent; border: 1px solid var(--border-soft); }
-.btn-ghost:hover { background: var(--hover-overlay-soft); }
-
 /* Search results — one collapsible group per file, VS Code's shape: the
    relative path in link blue with the match count in parentheses after it,
    and one clipped code line per hit led by its line number, the query boxed
@@ -965,19 +960,10 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 .msg-role .who-user { color: var(--fg-dim); }
 .msg-role .who-ai { color: var(--violet); }
-/* The assistant speaks in the panel's own voice down the full width, so code
-   and diffs have room; your own turns tuck to the right as a bubble. */
-.msg-user { align-items: flex-end; }
-.msg-user .msg-role { flex-direction: row-reverse; }
+/* Turns span the panel's full width so code and diffs have room. */
 .msg-body { font-size: 13px; line-height: 1.6; color: var(--fg); word-wrap: break-word; }
 .msg-body > *:first-child { margin-top: 0; }
 .msg-body > *:last-child { margin-bottom: 0; }
-.msg-user .msg-body {
-  max-width: 90%; white-space: pre-wrap;
-  background: var(--accent-soft); border: 1px solid var(--border-soft);
-  border-radius: 10px; border-top-right-radius: 3px;
-  padding: 7px 10px;
-}
 .msg-body p { margin: 0 0 9px; }
 .msg-body h1, .msg-body h2, .msg-body h3 { margin: 14px 0 7px; font-size: 14px; color: var(--fg-bright); }
 .msg-body ul, .msg-body ol { margin: 0 0 9px; padding-left: 20px; }
@@ -1388,7 +1374,6 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
   /* Drop the desktop 320px min-width — it is wider than a phone. */
   .command-center { min-width: 0; max-width: none; width: auto; flex: 1 1 auto; }
   .sb-item:nth-child(n + 3):not(.sb-ai) { display: none; }
-  .chat-head { padding: 0 6px; }
   .welcome { padding: 20px 16px; }
   .welcome h1 { font-size: 26px; }
 }

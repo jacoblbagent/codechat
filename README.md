@@ -33,12 +33,9 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   A key you delete goes back to its default; broken JSON applies nothing and keeps your
   text; an unknown key, or a value of the wrong type, is skipped and named in the header.
   It holds only local settings — there are no keys to leak.
-- **A real project to open with** — the IDE boots on the source of **Moto Pass**, the
-  motocross annual-pass app: 179 files of React, Express, Prisma and SCSS across `web/`
-  and `server/`, opening on `web/src/App.tsx`. It is the project's actual code, not a
-  fixture, so the explorer, the search panel, `Ctrl+P`, Source Control and the chat all
-  have something worth pointing at. CodeChat opens on a blank window by default —
-  no project preloaded — so `Open Folder` is how you put real files in front of it.
+- **A blank window by default** — CodeChat boots with no project preloaded; `Open Folder`
+  is how you put real files in front of it. A folder opened (or reopened) from the last
+  session is the only workspace that loads.
 - **Folders** — **New Folder…** (the explorer's folder button, or `Ctrl+Alt+F`) makes a
   directory, nested paths included (`src/a/b/c` creates all three), and refuses a path
   that is already a file. A new folder shows up in the explorer **while it is still
@@ -47,15 +44,14 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   there the next time the folder is read.
 - **Real files** — *Open Folder* loads a directory from your machine via the File System
   Access API (Chrome/Edge) and `Ctrl+S` writes changes back to disk. Browsers without the
-  picker fall back to `<input type="file">` / drag-and-drop, and an in-memory demo
-  workspace ships by default.
+  picker fall back to `<input type="file">` / drag-and-drop.
   - **The folder is remembered.** The directory handle is kept in IndexedDB (the only store
     a browser will accept one in) and the files you had open in `localStorage`, so the next
     load — a reload, or a rebuild of this app — comes back to the same folder, the same tabs
     and the same active file. When the browser still holds the permission it reopens
     silently; when the grant has lapsed it offers a **Reopen** button in a toast, because
     asking again needs a click; when permission has been refused the handle is forgotten and
-    the demo workspace stands.
+    the blank window stands.
 - **Source Control** — the rail icon (VS Code's own codicon) opens the change list, with
   the count on the icon: every file whose buffer has moved away from what was last saved
   or committed, each with a `+12 −3` line stat, per-file **Stage** / **Save** / **Discard**
@@ -135,38 +131,6 @@ that powers VS Code) — with a **toggleable right-side chat panel** wired to
   is a double tap rather than a zoom gesture. Panning and pinching the page still work,
   which a `user-scalable=no` viewport tag would have taken away.
 
-## The starter project (legacy — not loaded at boot)
-
-CodeChat opens on a blank window by default; a real folder opened (or reopened)
-from the last session is the only workspace that loads. Neither is ever written
-back — **Open Folder** is how you edit real files.
-
-**Moto Pass — no longer the default.** `scripts/build-starter.mjs` walks
-`../moto-pass` (override with `MOTOPASS_ROOT` or a path argument) and writes the
-text source to `public/starter/moto-pass.json`; `src/main.ts` fetches that file at
-boot and swaps it in over Flowboard. It is a static JSON file rather than a `?raw`
-import so the IDE's own bundle stays small, and it is generated rather than copied
-so it can be refreshed with one command instead of forking a repository that
-changes daily. Skips `node_modules`, `public/` (generated art and venue
-photographs), lockfiles and anything over 300 KB — 179 files, about 1.6 MB, gzip
-around a fifth of that. A real folder always wins: if one is open, or reopens from
-the last session, the starter is dropped.
-
-**Flowboard — the bundled fallback, no longer shown at boot.** Lives in the repository as **real files**
-under [`demo/flowboard/`](demo/flowboard) — with their real extensions, so they can
-be read, diffed and linted like any other source. `src/demo.ts` pulls each one in
-as text with Vite's `?raw`, which is why nothing in there is ever executed or
-type-checked as part of the IDE: `tsconfig.json` only includes `src`, so the
-fixture's own `tsconfig.json`, `package.json` and React imports stay its own
-business. It is what the IDE shows in the moment before the starter lands, and it
-stands if the file is unreachable — a private deploy with no `public/starter/`.
-
-That choice matters for two reasons. Escaping a whole project into TypeScript
-string literals is unreadable and easy to corrupt, and a fake project made of
-stubbed files is obvious the moment anyone opens one. This way the file you open
-in the IDE is byte for byte the file in the repository — the `demo` suite asserts
-exactly that.
-
 ## Quick start
 
 ```bash
@@ -209,9 +173,7 @@ How the page reaches the daemon:
 ## Build & deploy
 
 ```bash
-npm run starter          # rebuild public/starter/moto-pass.json from ../moto-pass
 npm run build            # → dist/  (base path /codechat/)
-npm run deploy           # publish dist/ to the gh-pages branch
 ```
 
 `vite.config.ts` sets `base` to `/codechat/` for the GitHub Pages project URL.
@@ -224,7 +186,7 @@ Pages on every push to `main`.
 
 - Vite + TypeScript (no UI framework)
 - `monaco-editor` with Vite `?worker` bundles for the JSON/CSS/HTML/TS language services
-- Ollama chat-completions API (OpenAI-compatible), SSE streaming via `fetch` + `ReadableStream`
+- Ollama native `/api/chat` (NDJSON streaming) for chat and tool calls
 - Ports: **dev 5176**, **preview 4176**
 
 ## Project layout
@@ -233,12 +195,11 @@ Pages on every push to `main`.
 index.html          full IDE shell (title bar → status bar)
 src/main.ts         app wiring: tabs, tree, commands, settings, layout
 src/chat.ts         chat panel: sessions, streaming, markdown rendering, code actions
-src/ollama.ts       Ollama client (SSE) + the request shape
+src/ollama.ts       Ollama client (NDJSON `/api/chat`) + the request shape
 src/scm.ts          staging area, commit records and their storage
 src/diff.ts         line-diff counts for the +12 −3 gutter
 src/models.ts       the local Ollama catalogue (/api/tags): fetch, cache, search, formatting
 src/model-picker.ts the searchable model picker (chat header + Settings)
-src/demo.ts         the unused bundled starter (Flowboard) as text, via ?raw imports
 src/settings.ts     settings catalogue (VS Code core + CodeChat)
 src/settings-ui.ts  settings page renderer, scope filter
 src/settings-json.ts settings.json: serialise, parse, patch by key, Monaco view
@@ -246,9 +207,9 @@ src/workspace.ts    in-memory + File System Access workspace, search, tree
 src/monaco.ts       editor factory, workers, One Dark themes, file icons
 src/markdown.ts     dependency-free markdown renderer
 src/styles.css      One Dark Pro inspired styling
-scripts/build-starter.mjs  writes the Moto Pass starter to public/starter/ (legacy)
-public/starter/moto-pass.json  legacy starter file, no longer fetched at boot
-demo/flowboard/     the legacy fallback starter, as real files (React + RTK Kanban board)
+server/host-fs-server.ts  dev-server bridge: folder picker, file IO, git, sessions (dev only)
+server/host-pty.ts        dev-server pty bridge for the integrated terminal (dev only)
+electron/             desktop shell (Electron); loads dist-electron/, not this tree
 ```
 
 ## Notes & limitations

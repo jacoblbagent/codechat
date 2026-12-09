@@ -3,23 +3,20 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A VS Code-style browser IDE on Monaco with a toggleable right-side DeepSeek v4.1 Flash chat panel.",
+  "description": "A VS Code-style browser IDE on Monaco with a toggleable right-side Ollama chat panel.",
   "homepage": "https://jacoblbagent.github.io/codechat/",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/assert-static-clean.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "preview": "vite preview",
-    "starter": "node scripts/build-starter.mjs",
-    "deploy": "npm run build && gh-pages -d dist --dotfiles"
+    "preview": "vite preview"
   },
   "keywords": [
     "monaco",
     "vscode",
     "ide",
-    "deepseek",
-    "openrouter",
+    "ollama",
     "chat"
   ],
   "dependencies": {

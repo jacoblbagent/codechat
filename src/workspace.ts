@@ -1,14 +1,7 @@
 /**
- * Workspace layer.
- *
- * Two modes:
- *  - demo: an in-memory starter project — see `demo.ts`, which carries a React
- *          Kanban board as text (always available)
- *  - real: a local directory opened via the File System Access API
- *          (Chrome/Edge). Files are read on demand and written back with Ctrl+S.
+ * Workspace layer: a local directory opened via the File System Access API
+ * (Chrome/Edge). Files are read on demand and written back with Ctrl+S.
  */
-
-import { DEMO_FILES, DEMO_ROOT_NAME } from './demo'
 
 export interface WsFile {
   path: string
@@ -119,28 +112,7 @@ export class Workspace {
     for (const fn of this.listeners) fn()
   }
 
-  /* ── loading ──────────────────────────────────────────────── */
-  /**
-   * Load an in-memory file set as the workspace. The startup path builds both
-   * the bundled Flowboard fallback and the fetched Moto Pass starter through
-   * this one method, so the two behave identically downstream.
-   */
-  loadFiles(rootName: string, files: Array<{ path: string; content: string }>): void {
-    this.rootName = rootName
-    this.isRealDirectory = false
-    this.rootHandle = null
-    this.rootCollapsed = false
-    this.expanded.clear()
-    this.emptyDirs.clear()
-    this.files.clear()
-    for (const f of files) this.put(f.path, f.content)
-    this.emit()
-  }
-
-  loadDemo(): void {
-    this.loadFiles(DEMO_ROOT_NAME, DEMO_FILES)
-  }
-
+  /* ── directory access ─────────────────────────────────────── */
   /** True when the browser can open a real directory. */
   static canOpenDirectory(): boolean {
     return typeof (window as any).showDirectoryPicker === 'function'
@@ -333,7 +305,7 @@ export class Workspace {
 
   /**
    * Fold a freshly read file set into the workspace in place — the refresh
-   * path, as opposed to `loadFiles` / `openRealFiles`, which start over.
+   * path, as opposed to `openRealFiles`, which starts over.
    *
    * A file with unsaved edits keeps its buffer and only moves its `original`
    * baseline to the new disk text, so the tab stays dirty and the diff shows
@@ -416,8 +388,8 @@ export class Workspace {
   /** Fallback for browsers without the picker: <input type=file> / drag-drop. */
   async addFiles(list: FileList | File[]): Promise<number> {
     const arr = Array.from(list)
-    if (arr.length && !this.isRealDirectory && this.files.size <= DEMO_FILES.length) {
-      // First real files replace the demo set.
+    if (arr.length && !this.isRealDirectory && this.files.size === 0) {
+      // First real files populate an empty (blank) workspace.
       this.files.clear()
       this.expanded.clear()
       this.rootName = (arr[0] as any).webkitRelativePath?.split('/')[0] || 'workspace'
