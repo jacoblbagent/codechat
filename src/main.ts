@@ -3485,15 +3485,17 @@ async function openHostPicker(startAt?: string): Promise<void> {
   }
   hostEls().open.classList.remove('is-hidden')
   hostEls().hint.textContent = `shared root: ${info.root}`
-  await browseHost(startAt || lastHostPath() || info.root)
+  // Default to ~/Code instead of the bare home root when nothing is remembered.
+  await browseHost(startAt || lastHostPath() || joinPath(info.root, 'Code'), info.root)
 }
 
 function closeHostPicker(): void {
   hostEls().open.classList.add('is-hidden')
 }
 
-/** Read one folder on the host and list the folders inside it. */
-async function browseHost(target: string): Promise<void> {
+/** Read one folder on the host and list the folders inside it.
+ *  `fallback` is used when `target` cannot be listed (e.g. no ~/Code on this host). */
+async function browseHost(target: string, fallback?: string): Promise<void> {
   const wanted = target.trim()
   if (!wanted) return
   try {
@@ -3503,6 +3505,7 @@ async function browseHost(target: string): Promise<void> {
     hostEntries = listing.entries
     hostSelected = ''
   } catch (err) {
+    if (fallback) return browseHost(fallback)
     toast((err as Error).message, 'err')
     return
   }
