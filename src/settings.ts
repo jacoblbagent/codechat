@@ -196,7 +196,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
       editSel('editor.lineNumbers', 'Line numbers', 'Control the display of line numbers.',
         'on', [['off', 'off'], ['on', 'on'], ['relative', 'relative'], ['interval', 'interval']], 'lineNumbers'),
       editBool('editor.glyphMargin', 'Glyph margin',
-        'Show the glyph margin to the left of the line numbers.', true, 'glyphMargin'),
+        'Show the glyph margin to the left of the line numbers.', false, 'glyphMargin'),
       editSel('editor.renderLineHighlight', 'Highlight active line', 'Where the current line is highlighted.',
         'all', [['none', 'none'], ['gutter', 'gutter'], ['line', 'line'], ['all', 'all']], 'renderLineHighlight'),
       editBool('editor.renderLineHighlightOnlyWhenFocus', 'Highlight active line on focus only',
