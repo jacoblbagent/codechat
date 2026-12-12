@@ -121,6 +121,9 @@ interface ChatSession {
   controller: AbortController | null
   rafPending: boolean
   status: ChatStatus
+  /** Auto-scroll only while the user is at (or near) the bottom. Flipped off by
+   *  any scroll-up gesture, back on when they return to the bottom. */
+  stick: boolean
 }
 
 /** One source feeding the next request, with its exact size. */
@@ -130,6 +133,9 @@ interface CtxSegment {
   chars: number
   truncated?: boolean
 }
+
+/** Distance from the bottom (px) within which the transcript keeps following the stream. */
+const STICK_TOLERANCE_PX = 60
 
 const SESSIONS_KEY = 'codechat.sessions.v1'
 /** Beyond this the oldest conversations are dropped when saving. */
@@ -254,9 +260,17 @@ export class ChatPanel {
       controller: null,
       rafPending: false,
       status: 'idle',
+      stick: true,
       ...init,
       root,
     }
+    root.addEventListener('scroll', () => {
+      const dist = root.scrollHeight - root.scrollTop - root.clientHeight
+      session.stick = dist < STICK_TOLERANCE_PX
+    }, { passive: true })
+    root.addEventListener('wheel', (e) => {
+      if (e.deltaY < 0) session.stick = false
+    }, { passive: true })
     this.sessions.push(session)
     return session
   }
@@ -925,6 +939,7 @@ export class ChatPanel {
 
     this.addTurn(session, 'user', text)
     const assistant = this.addTurn(session, 'assistant', '')
+    session.stick = true
     session.streaming = true
     this.setStatus(session, 'busy')
     this.syncComposer()
@@ -957,13 +972,11 @@ export class ChatPanel {
           buffer += chunk
           assistant.content = buffer
           this.scheduleRender(session, assistant)
-          this.scrollIfNearBottom(session)
         },
         onReasoning: (chunk) => {
           if (!assistant.thinkStart) assistant.thinkStart = Date.now()
           assistant.reasoning = (assistant.reasoning ?? '') + chunk
           this.scheduleRender(session, assistant)
-          this.scrollIfNearBottom(session)
         },
       })
       assistant.content = buffer || '(The model returned an empty response.)'
@@ -1163,6 +1176,10 @@ export class ChatPanel {
     requestAnimationFrame(() => {
       session.rafPending = false
       if (!turn.done) this.renderTurn(turn)
+      // Scroll after the DOM grows, not before — scrolling to the pre-render
+      // scrollHeight lags a frame behind the stream and never reaches bottom.
+      // Runs even when the turn finished inside this frame.
+      this.scrollIfNearBottom(session)
     })
   }
 
@@ -1170,6 +1187,7 @@ export class ChatPanel {
   private finalize(session: ChatSession, turn: Turn): void {
     turn.done = true
     this.renderTurn(turn)
+    this.scrollIfNearBottom(session)
     this.syncApplyButtons()
   }
 
@@ -1198,9 +1216,9 @@ export class ChatPanel {
     // A hidden container has no meaningful scroll position, and scrolling it
     // would steal the position the visible conversation is holding.
     if (session !== this.session) return
+    if (force) session.stick = true
     const s = session.root
-    const near = s.scrollHeight - s.scrollTop - s.clientHeight < 140
-    if (force || near) s.scrollTop = s.scrollHeight
+    if (session.stick) s.scrollTop = s.scrollHeight
   }
 
   private autoGrow(): void {
