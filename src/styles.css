@@ -397,6 +397,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .mini-btn:hover { background: var(--hover-overlay); }
 .mini-btn.is-on { color: var(--blue); }
+/* Collapse-all: filled rounded-square chip with an overlapping-rects glyph. */
+.collapse-btn {
+  --collapse-face: var(--bg-hover);
+  width: 26px; height: 26px; min-width: 26px; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--collapse-face); color: var(--fg-bright);
+}
+.collapse-btn:hover { --collapse-face: var(--bg-btn); background: var(--bg-btn); }
 /* Only spins while a refresh is in flight — the button is the progress report. */
 .mini-btn.is-spinning svg { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
