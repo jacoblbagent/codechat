@@ -6,7 +6,7 @@ import {
   type TokenUsage,
   type ToolCall,
 } from '../ollama'
-import { AGENT_TOOL_DEFS } from '../agent'
+import { AGENT_TOOL_DEFS } from '../tools'
 import { shortModelName, cachedModels } from '../ollama'
 import { createContextInsights, type ContextInsightsData } from '../ollama'
 import { createSessionIdPopover } from '../session-id'

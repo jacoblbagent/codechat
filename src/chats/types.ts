@@ -1,5 +1,5 @@
 import type { ReasoningEffort, TokenUsage, ToolCall } from '../ollama'
-import type { AgentToolResult } from '../agent'
+import type { AgentToolResult } from '../tools'
 
 export type ChatStatus = 'idle' | 'ready' | 'busy' | 'error'
 
