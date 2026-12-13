@@ -51,7 +51,7 @@ import {
 } from './host/host-fs'
 import { installHostUi } from './host/host-ui'
 import { recentHostFolders, rememberRecentHostFolder } from './host/recent-folders'
-import { createAgentTools, runAgentTool } from './tools'
+import { createAgentTools, runAgentTool } from './agents'
 
 /* ══════════════════════════════════════════════════════════════
    Settings + UI state (localStorage only — keys never leave this browser)
