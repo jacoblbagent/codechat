@@ -2176,9 +2176,9 @@ function remapPathEverywhere(from: string, to: string): void {
 /** Rename a file or folder via prompt, then re-key everything that referenced it. */
 function renameFromMenu(path: string): void {
   const oldName = path.split('/').pop() ?? path
-  const input = window.prompt('Rename to', oldName)
-  if (input == null) return
-  void workspace.rename(path, input).then(
+  void showPrompt('Rename', path, oldName, 'Rename').then((input) => {
+    if (input == null) return
+    void workspace.rename(path, input).then(
     (newPath) => {
       if (newPath !== path) remapPathEverywhere(path, newPath)
       renderTabs()
@@ -2188,7 +2188,8 @@ function renameFromMenu(path: string): void {
       if (newPath !== path) toast(`Renamed to ${newPath.split('/').pop()}`, 'ok')
     },
     (err: Error) => toast(err.message, 'err'),
-  )
+    )
+  })
 }
 
 /** Close every tab but one — the menu's tab, or all of them when null. */
@@ -2340,13 +2341,77 @@ function openTabMenu(path: string, x: number, y: number): void {
    ══════════════════════════════════════════════════════════════ */
 
 /**
- * Ask before removing a file; resolve true only if Delete was pressed.
- *
- * Styled overlay rather than `window.confirm`: the browser's modal cannot name
- * the file it is about to destroy, and every dismissal route here (Escape,
- * Cancel, the backdrop, focus leaving) answers no — removing a file takes a
- * deliberate click on the one button that says Delete.
+ * Prompt for a single line of text. Electron does not implement
+ * window.prompt (it returns undefined without showing anything), so the
+ * prompt has to be an in-app dialog — same chrome as the confirm dialog.
+ * Resolves the trimmed input, or null on cancel.
  */
+function showPrompt(title: string, pathText: string, initial: string, confirmLabel: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const returnFocus = document.activeElement as HTMLElement | null
+    const overlay = document.createElement('div')
+    overlay.className = 'overlay'
+    overlay.innerHTML =
+      '<div class="palette confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-title">' +
+      '<div class="confirm-head" id="prompt-title"></div>' +
+      '<div class="confirm-body">' +
+      '<code class="confirm-path"></code>' +
+      '<input class="confirm-input" type="text" spellcheck="false" autocomplete="off" />' +
+      '</div>' +
+      '<div class="confirm-foot">' +
+      '<button class="mini-btn" type="button" data-answer="no">Cancel</button>' +
+      `<button class="mini-btn" type="button" data-answer="yes">${confirmLabel}</button>` +
+      '</div>' +
+      '</div>'
+    overlay.querySelector('.confirm-head')!.textContent = title
+    overlay.querySelector('.confirm-path')!.textContent = pathText
+    const input = overlay.querySelector<HTMLInputElement>('.confirm-input')!
+    input.value = initial
+    input.setAttribute('aria-label', title)
+
+    let settled = false
+    const finish = (answer: string | null): void => {
+      if (settled) return
+      settled = true
+      overlay.remove()
+      returnFocus?.focus()
+      resolve(answer)
+    }
+    const submit = (): void => {
+      const value = input.value.trim()
+      if (!value) return // keep the dialog open until there is a name
+      finish(value)
+    }
+
+    overlay.addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLElement>('[data-answer]')
+      if (button) {
+        if (button.dataset.answer === 'yes') submit()
+        else finish(null)
+      } else if (e.target === overlay) finish(null)
+    })
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        submit()
+      }
+    })
+    // Escape has to stop here: the app-wide window handler would also see it.
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      finish(null)
+    })
+
+    document.body.appendChild(overlay)
+    input.focus()
+    // Select the base name, not the extension — the common case is "same extension, new stem".
+    const dot = initial.lastIndexOf('.')
+    input.setSelectionRange(0, dot > 0 ? dot : initial.length)
+  })
+}
+
 /** Generic confirm dialog — same chrome as the delete confirm. */
 function confirmAction(title: string, note: string, confirmLabel: string): Promise<boolean> {
   return showConfirm(title, title, note, confirmLabel)
@@ -4522,16 +4587,17 @@ document.getElementById('btn-open-folder')?.addEventListener('click', () => {
 })
 /** Ask for a path and create a file in the workspace. */
 function newFile(): void {
-  const name = window.prompt('New file path', 'untitled.ts')
-  if (!name) return
-  const path = name.trim()
-  try {
-    workspace.create(path, '')
-    renderTree()
-    openFile(path)
-  } catch (err) {
-    toast((err as Error).message, 'err')
-  }
+  void showPrompt('New file', 'Path for the new file', 'untitled.ts', 'Create').then((name) => {
+    if (!name) return
+    const path = name.trim()
+    try {
+      workspace.create(path, '')
+      renderTree()
+      openFile(path)
+    } catch (err) {
+      toast((err as Error).message, 'err')
+    }
+  })
 }
 
 /**
@@ -4539,17 +4605,18 @@ function newFile(): void {
  * has no buffer, it only has to appear in the explorer — and, when a real
  * directory is open, on disk.
  */
-async function newFolder(): Promise<void> {
-  const name = window.prompt('New folder path', 'src/new-folder')
-  if (!name) return
-  const path = name.trim()
-  try {
-    const where = await workspace.createFolder(path)
-    renderTree()
-    toast(`Created ${path}${where === 'disk' ? ' on disk' : ''}`, 'ok')
-  } catch (err) {
-    toast((err as Error).message, 'err')
-  }
+function newFolder(): void {
+  void showPrompt('New folder', 'Path for the new folder', 'src/new-folder', 'Create').then((name) => {
+    if (!name) return
+    const path = name.trim()
+    void workspace.createFolder(path).then(
+      (where) => {
+        renderTree()
+        toast(`Created ${path}${where === 'disk' ? ' on disk' : ''}`, 'ok')
+      },
+      (err: Error) => toast(err.message, 'err'),
+    )
+  })
 }
 
 document.getElementById('btn-new-file')?.addEventListener('click', newFile)
