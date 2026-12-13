@@ -1,5 +1,5 @@
 /**
- * Client side of the host filesystem bridge (see `host-fs-server.ts`).
+ * Client side of the host filesystem bridge (see `host-bridge.ts`).
  *
  * When CodeChat is served by its dev server, `/api/host/*` answers for the
  * machine running that server, so a folder there can be opened by path instead
@@ -127,6 +127,16 @@ export async function hostOpenFile(path: string): Promise<HostOpen> {
   return request(`open?path=${encodeURIComponent(path)}`)
 }
 
+/** Shared chat sessions blob, synced across origins (Electron, tailnet
+ *  browser) through the host file `<root>/.codechat/sessions.json`. */
+export async function hostReadSessions(): Promise<unknown> {
+  return request<unknown>('sessions')
+}
+
+export async function hostWriteSessions(state: unknown): Promise<void> {
+  await post('sessions', state)
+}
+
 export function lastHostPath(): string {
   try {
     return localStorage.getItem(LAST_KEY) ?? ''
@@ -153,74 +163,98 @@ export function forgetHostPath(): void {
 
 /* ── handles ─────────────────────────────────────────────────── */
 
-class HostFileHandle {
-  readonly kind = 'file' as const
-  constructor(readonly path: string) {}
+interface HostFileHandleLike {
+  kind: 'file'
+  path: string
+  isHostHandle: true
+  name: string
+  getFile(): Promise<File>
+  createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>
+}
 
-  get name(): string {
-    return this.path.split('/').pop() || this.path
-  }
+function createHostFileHandle(path: string): HostFileHandleLike {
+  return {
+    kind: 'file',
+    path,
+    isHostHandle: true,
+    get name(): string {
+      return path.split('/').pop() || path
+    },
 
-  async getFile(): Promise<File> {
-    if (!BRIDGE) throw new Error('Host folders are only available from the dev server')
-    const res = await fetch(`${BASE}/api/host/read?path=${encodeURIComponent(this.path)}`)
-    if (!res.ok) throw new Error(`Could not read ${this.name}`)
-    return new File([await res.text()], this.name, { type: 'text/plain' })
-  }
+    async getFile(): Promise<File> {
+      if (!BRIDGE) throw new Error('Host folders are only available from the dev server')
+      const res = await fetch(`${BASE}/api/host/read?path=${encodeURIComponent(path)}`)
+      if (!res.ok) throw new Error(`Could not read ${path.split('/').pop() || path}`)
+      return new File([await res.text()], path.split('/').pop() || path, { type: 'text/plain' })
+    },
 
-  /**
-   * The editor writes the whole buffer on save, so buffering the chunks and
-   * posting them on close is enough — and it keeps a save atomic, one request.
-   */
-  async createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> {
-    let buffer = ''
-    return {
-      write: async (data: string) => {
-        buffer += data
-      },
-      close: async () => {
-        await post('write', { path: this.path, content: buffer })
-      },
-      abort: async () => {
-        buffer = ''
-      },
-    }
+    /**
+     * The editor writes the whole buffer on save, so buffering the chunks and
+     * posting them on close is enough — and it keeps a save atomic, one request.
+     */
+    async createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> {
+      let buffer = ''
+      return {
+        write: async (data: string) => {
+          buffer += data
+        },
+        close: async () => {
+          await post('write', { path, content: buffer })
+        },
+        abort: async () => {
+          buffer = ''
+        },
+      }
+    },
   }
 }
 
-class HostDirectoryHandle {
-  readonly kind = 'directory' as const
-  constructor(readonly path: string) {}
+interface HostDirectoryHandleLike {
+  kind: 'directory'
+  path: string
+  isHostHandle: true
+  name: string
+  values(): AsyncGenerator<HostDirectoryHandleLike>
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<HostDirectoryHandleLike>
+  getFileHandle(name: string): Promise<HostFileHandleLike>
+  removeEntry(name: string): Promise<void>
+}
 
-  get name(): string {
-    return this.path.split('/').pop() || this.path
-  }
+function createHostDirectoryHandle(path: string): HostDirectoryHandleLike {
+  return {
+    kind: 'directory',
+    path,
+    isHostHandle: true,
+    get name(): string {
+      return path.split('/').pop() || path
+    },
 
-  async *values(): AsyncGenerator<HostFileHandle | HostDirectoryHandle> {
-    const { entries } = await hostList(this.path)
-    for (const entry of entries) yield new HostDirectoryHandle(entry.path)
-  }
+    async *values(): AsyncGenerator<HostDirectoryHandleLike> {
+      const { entries } = await hostList(path)
+      for (const entry of entries) yield createHostDirectoryHandle(entry.path)
+    },
 
-  async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<HostDirectoryHandle> {
-    const child = joinPath(this.path, name)
-    if (options?.create) await post('mkdir', { path: child })
-    return new HostDirectoryHandle(child)
-  }
+    async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<HostDirectoryHandleLike> {
+      const child = joinPath(path, name)
+      if (options?.create) await post('mkdir', { path: child })
+      return createHostDirectoryHandle(child)
+    },
 
-  async getFileHandle(name: string): Promise<HostFileHandle> {
-    return new HostFileHandle(joinPath(this.path, name))
-  }
+    async getFileHandle(name: string): Promise<HostFileHandleLike> {
+      return createHostFileHandle(joinPath(path, name))
+    },
 
-  // Only files: the bridge's `delete` route refuses folders, and the workspace
-  // never asks it to remove one.
-  async removeEntry(name: string): Promise<void> {
-    await post('delete', { path: joinPath(this.path, name) })
+    // Only files: the bridge's `delete` route refuses folders, and the workspace
+    // never asks it to remove one.
+    async removeEntry(name: string): Promise<void> {
+      await post('delete', { path: joinPath(path, name) })
+    },
   }
 }
 
 /** A directory handle for a folder on the host. */
 export function hostDirectoryHandle(path: string): FileSystemDirectoryHandle {
-  return new HostDirectoryHandle(path) as unknown as FileSystemDirectoryHandle
+  return createHostDirectoryHandle(path) as unknown as FileSystemDirectoryHandle
 }
 
 /**
@@ -230,12 +264,13 @@ export function hostDirectoryHandle(path: string): FileSystemDirectoryHandle {
  * folder is walked through its own handle.
  */
 export function hostRootOf(handle: FileSystemDirectoryHandle | null): string {
-  return handle instanceof HostDirectoryHandle ? handle.path : ''
+  const h = handle as { isHostHandle?: boolean; path?: string } | null
+  return h?.isHostHandle === true && typeof h.path === 'string' ? h.path : ''
 }
 
 /** A file handle for a file on the host — saving through it writes to disk. */
 export function hostFileHandle(path: string): FileSystemFileHandle {
-  return new HostFileHandle(path) as unknown as FileSystemFileHandle
+  return createHostFileHandle(path) as unknown as FileSystemFileHandle
 }
 
 /* ── git (dev server only) ─────────────────────────────────────────── */

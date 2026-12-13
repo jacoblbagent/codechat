@@ -104,7 +104,19 @@ function project(raw: WireModel[]): OllamaModel[] {
   return out
 }
 
-export class ModelsError extends Error {}
+/**
+ * Raised when the daemon is unreachable or empty. Plain function + mark so
+ * `catch` blocks can tell a catalogue error from a transport failure.
+ */
+export function modelsError(message: string): Error {
+  const err = new Error(message)
+  err.name = 'ModelsError'
+  return err
+}
+
+export function isModelsError(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'ModelsError'
+}
 
 /**
  * Load the catalogue. Resolves from cache when it is fresh, otherwise queries
@@ -117,16 +129,16 @@ export async function loadModels(force = false): Promise<OllamaModel[]> {
 
   try {
     const res = await fetch(`${OLLAMA_BASE}/api/tags`, { headers: { Accept: 'application/json' } })
-    if (!res.ok) throw new ModelsError(`Ollama returned ${res.status}`)
+    if (!res.ok) throw modelsError(`Ollama returned ${res.status}`)
     const body = (await res.json()) as { models?: WireModel[] }
     const models = project(Array.isArray(body?.models) ? body.models : [])
-    if (!models.length) throw new ModelsError('Ollama has no models pulled yet — try `ollama pull <name>`')
+    if (!models.length) throw modelsError('Ollama has no models pulled yet — try `ollama pull <name>`')
     writeCache(models)
     return models
   } catch (err) {
     if (cache) return cache.models
-    if (err instanceof ModelsError) throw err
-    throw new ModelsError(`Could not reach Ollama at ${OLLAMA_BASE}`)
+    if (isModelsError(err)) throw err
+    throw modelsError(`Could not reach Ollama at ${OLLAMA_BASE}`)
   }
 }
 

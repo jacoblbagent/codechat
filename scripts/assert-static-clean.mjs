@@ -57,7 +57,7 @@ for (const file of files) {
 if (hits.length) {
   console.error('assert-static-clean: the host filesystem bridge leaked into the build:')
   for (const hit of hits) console.error(`  ${hit}`)
-  console.error('Every caller must sit behind `import.meta.env.DEV` (see src/host-fs.ts).')
+  console.error('Every caller must sit behind `import.meta.env.DEV` (see src/host/host-fs.ts).')
   process.exit(1)
 }
 

@@ -10,7 +10,9 @@
     "dev": "vite",
     "build": "vite build && node scripts/assert-static-clean.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:electron": "NODE_ENV=development VITE_OLLAMA_URL=/ollama vite build --mode development --outDir dist-electron --emptyOutDir && tsc -p electron/tsconfig.json",
+    "electron": "npm run build:electron && electron . --no-sandbox"
   },
   "keywords": [
     "monaco",
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@types/node": "^26.6.4",
     "@types/ws": "^8.18.2",
+    "electron": "^45.6.2",
     "node-pty": "^1.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.2",
@@ -34,5 +37,6 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "main": "electron/dist/electron/main.js"
 }

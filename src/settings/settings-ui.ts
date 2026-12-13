@@ -50,87 +50,74 @@ function domId(def: SettingDef): string {
   return `set-${def.id.replace(/\./g, '-')}`
 }
 
-export class SettingsPage {
-  private deps: SettingsUiDeps
-  private root: HTMLElement
-  private list: HTMLElement
-  private search: HTMLInputElement
-  private empty: HTMLElement
-  private rows = new Map<string, { row: HTMLElement; sync: () => void }>()
-  private query = ''
+export function createSettingsPage(deps: SettingsUiDeps) {
+  const q = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
+  const root = q('settings-page')
+  const list = q('set-list')
+  const search = q<HTMLInputElement>('set-search')
+  const empty = q('set-empty')
+  const rows = new Map<string, { row: HTMLElement; sync: () => void }>()
+  let query = ''
   /** 'all', or one of the scopes in the catalogue (`vscode`, `app`). */
-  private scope = 'all'
-  private chips: HTMLElement[] = []
-  private counts = new Map<string, HTMLElement>()
+  let scope = 'all'
+  const chips: HTMLElement[] = []
+  const counts = new Map<string, HTMLElement>()
 
-  constructor(deps: SettingsUiDeps) {
-    this.deps = deps
-    const q = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
-    this.root = q('settings-page')
-    this.list = q('set-list')
-    this.search = q<HTMLInputElement>('set-search')
-    this.empty = q('set-empty')
+  search.addEventListener('input', () => {
+    query = search.value.trim().toLowerCase()
+    applyFilter()
+  })
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => close())
 
-    this.search.addEventListener('input', () => {
-      this.query = this.search.value.trim().toLowerCase()
-      this.applyFilter()
-    })
-    document.getElementById('btn-settings-close')?.addEventListener('click', () => this.close())
-
-    for (const chip of Array.from(q('set-filter').querySelectorAll<HTMLElement>('.sp-chip'))) {
-      this.chips.push(chip)
-      const n = chip.querySelector<HTMLElement>('.sp-chip-n')
-      if (n) this.counts.set(chip.dataset.scope ?? '', n)
-      chip.addEventListener('click', () => this.setScope(chip.dataset.scope ?? 'all'))
-    }
-
-    this.build()
-    this.renderCounts()
+  for (const chip of Array.from(q('set-filter').querySelectorAll<HTMLElement>('.sp-chip'))) {
+    chips.push(chip)
+    const n = chip.querySelector<HTMLElement>('.sp-chip-n')
+    if (n) counts.set(chip.dataset.scope ?? '', n)
+    chip.addEventListener('click', () => setScope(chip.dataset.scope ?? 'all'))
   }
 
-  open(): void {
-    this.root.classList.remove('is-hidden')
-    this.search.focus()
+  build()
+  renderCounts()
+
+  function open(): void {
+    root.classList.remove('is-hidden')
+    search.focus()
   }
 
-  close(): void {
-    this.root.classList.add('is-hidden')
-  }
-
-  get isOpen(): boolean {
-    return !this.root.classList.contains('is-hidden')
+  function close(): void {
+    root.classList.add('is-hidden')
   }
 
   /** Re-read every control from the store (used when another surface changes a value). */
-  refresh(): void {
-    for (const { sync } of this.rows.values()) sync()
+  function refresh(): void {
+    for (const { sync } of rows.values()) sync()
   }
 
   /* ── scope filter ─────────────────────────────────────────── */
-  private setScope(scope: string): void {
-    this.scope = scope
-    for (const chip of this.chips) {
+  function setScope(next: string): void {
+    scope = next
+    for (const chip of chips) {
       const on = chip.dataset.scope === scope
       chip.classList.toggle('is-on', on)
       chip.setAttribute('aria-selected', String(on))
     }
-    this.applyFilter()
+    applyFilter()
   }
 
   /** How many settings each chip stands for. Counted from the catalogue. */
-  private renderCounts(): void {
+  function renderCounts(): void {
     const totals = new Map<string, number>([['all', 0]])
     for (const group of SETTING_GROUPS) {
       totals.set(group.scope, (totals.get(group.scope) ?? 0) + group.settings.length)
       totals.set('all', (totals.get('all') ?? 0) + group.settings.length)
     }
-    for (const [scope, el] of this.counts) el.textContent = String(totals.get(scope) ?? 0)
+    for (const [scope, el] of counts) el.textContent = String(totals.get(scope) ?? 0)
   }
 
   /* ── build ────────────────────────────────────────────────── */
-  private build(): void {
-    this.list.replaceChildren()
-    this.rows.clear()
+  function build(): void {
+    list.replaceChildren()
+    rows.clear()
 
     let scope: string | null = null
     for (const group of SETTING_GROUPS) {
@@ -146,7 +133,7 @@ export class SettingsPage {
         n.className = 'sp-scope-note'
         n.textContent = head.note
         h.append(t, n)
-        this.list.appendChild(h)
+        list.appendChild(h)
       }
 
       const section = document.createElement('section')
@@ -159,15 +146,15 @@ export class SettingsPage {
       section.appendChild(title)
 
       for (const def of group.settings) {
-        const row = this.buildRow(def)
+        const row = buildRow(def)
         section.appendChild(row.row)
-        this.rows.set(def.id, row)
+        rows.set(def.id, row)
       }
-      this.list.appendChild(section)
+      list.appendChild(section)
     }
   }
 
-  private buildRow(def: SettingDef): { row: HTMLElement; sync: () => void } {
+  function buildRow(def: SettingDef): { row: HTMLElement; sync: () => void } {
     const info = def.type === 'info'
     const row = document.createElement('div')
     row.className = info ? 'sp-row is-info' : 'sp-row'
@@ -193,7 +180,7 @@ export class SettingsPage {
 
     const control = document.createElement('div')
     control.className = 'sp-control'
-    const sync = this.buildControl(def, control, label)
+    const sync = buildControl(def, control, label)
 
     row.append(info_, control)
 
@@ -206,8 +193,8 @@ export class SettingsPage {
       reset.setAttribute('aria-label', `Reset ${def.label}`)
       reset.textContent = '↺'
       reset.addEventListener('click', () => {
-        this.deps.reset(def)
-        this.refresh()
+        deps.reset(def)
+        refresh()
       })
       row.appendChild(reset)
     }
@@ -216,21 +203,21 @@ export class SettingsPage {
     return { row, sync }
   }
 
-  private buildControl(
+  function buildControl(
     def: SettingDef,
     host: HTMLElement,
     label: HTMLLabelElement,
   ): () => void {
     const markModified = (): void => {
       const row = host.closest<HTMLElement>('.sp-row')
-      row?.classList.toggle('is-modified', this.deps.isModified(def))
+      row?.classList.toggle('is-modified', deps.isModified(def))
     }
 
-    if (def.type === 'info' && this.deps.liveInfo) {
+    if (def.type === 'info' && deps.liveInfo) {
       // It reports a value rather than holding one, so the label must not
       // claim a form control that does not exist.
       label.removeAttribute('for')
-      const syncLive = this.deps.liveInfo(def, host, label)
+      const syncLive = deps.liveInfo(def, host, label)
       return () => {
         syncLive()
         markModified()
@@ -243,13 +230,13 @@ export class SettingsPage {
       input.id = domId(def)
       input.className = 'sp-check'
       input.addEventListener('change', () => {
-        this.deps.set(def, input.checked)
+        deps.set(def, input.checked)
         markModified()
       })
       host.appendChild(input)
       label.htmlFor = input.id
       return () => {
-        input.checked = this.deps.get(def) === true
+        input.checked = deps.get(def) === true
         markModified()
       }
     }
@@ -266,25 +253,25 @@ export class SettingsPage {
       input.addEventListener('change', () => {
         let value = Number(input.value)
         if (!Number.isFinite(value)) {
-          input.value = String(this.deps.get(def))
+          input.value = String(deps.get(def))
           return
         }
         if (def.min !== undefined) value = Math.max(def.min, value)
         if (def.max !== undefined) value = Math.min(def.max, value)
-        this.deps.set(def, value)
+        deps.set(def, value)
         input.value = String(value)
         markModified()
       })
       host.appendChild(input)
       label.htmlFor = input.id
       return () => {
-        input.value = String(this.deps.get(def))
+        input.value = String(deps.get(def))
         markModified()
       }
     }
 
-    if (def.type === 'select' && def.optionsSource && this.deps.liveSelect) {
-      const syncLive = this.deps.liveSelect(def, host, label)
+    if (def.type === 'select' && def.optionsSource && deps.liveSelect) {
+      const syncLive = deps.liveSelect(def, host, label)
       return () => {
         syncLive()
         markModified()
@@ -317,8 +304,8 @@ export class SettingsPage {
         custom.setAttribute('aria-label', `${def.label} (custom value)`)
         custom.addEventListener('change', () => {
           const value = custom!.value.trim()
-          if (value) this.deps.set(def, value)
-          this.refresh()
+          if (value) deps.set(def, value)
+          refresh()
         })
       }
 
@@ -328,8 +315,8 @@ export class SettingsPage {
           custom?.focus()
           return
         }
-        this.deps.set(def, select.value)
-        this.refresh()
+        deps.set(def, select.value)
+        refresh()
       })
 
       host.append(select)
@@ -337,7 +324,7 @@ export class SettingsPage {
       label.htmlFor = select.id
 
       return () => {
-        const value = String(this.deps.get(def) ?? '')
+        const value = String(deps.get(def) ?? '')
         const known = (def.options ?? []).some((o) => o.value === value)
         select.value = known ? value : CUSTOM
         if (custom) {
@@ -357,7 +344,7 @@ export class SettingsPage {
     input.autocomplete = 'off'
     // Commit on change (blur / Enter) so a half-typed value never lands.
     input.addEventListener('change', () => {
-      this.deps.set(def, input.value.trim())
+      deps.set(def, input.value.trim())
       markModified()
     })
     host.appendChild(input)
@@ -369,30 +356,30 @@ export class SettingsPage {
       clear.className = 'btn sp-clear'
       clear.textContent = 'Clear'
       clear.addEventListener('click', () => {
-        this.deps.set(def, '')
-        this.refresh()
+        deps.set(def, '')
+        refresh()
       })
       host.appendChild(clear)
     }
 
     return () => {
-      const value = String(this.deps.get(def) ?? '')
+      const value = String(deps.get(def) ?? '')
       if (document.activeElement !== input) input.value = value
       markModified()
     }
   }
 
   /* ── search ───────────────────────────────────────────────── */
-  private applyFilter(): void {
-    const q = this.query
+  function applyFilter(): void {
+    const q = query
     let shown = 0
     for (const group of SETTING_GROUPS) {
-      const section = this.list.querySelector<HTMLElement>(`[data-group="${group.id}"]`)
+      const section = list.querySelector<HTMLElement>(`[data-group="${group.id}"]`)
       if (!section) continue
-      const inScope = this.scope === 'all' || group.scope === this.scope
+      const inScope = scope === 'all' || group.scope === scope
       let groupShown = 0
       for (const def of group.settings) {
-        const entry = this.rows.get(def.id)
+        const entry = rows.get(def.id)
         if (!entry) continue
         const hay = `${def.id} ${def.label} ${def.description} ${group.label}`.toLowerCase()
         const hit = inScope && (!q || q.split(/\s+/).every((part) => hay.includes(part)))
@@ -405,7 +392,7 @@ export class SettingsPage {
     }
 
     // Scope headings follow their groups.
-    for (const head of this.list.querySelectorAll<HTMLElement>('.sp-scope')) {
+    for (const head of list.querySelectorAll<HTMLElement>('.sp-scope')) {
       let node = head.nextElementSibling
       let any = false
       while (node && !node.classList.contains('sp-scope')) {
@@ -415,6 +402,14 @@ export class SettingsPage {
       head.classList.toggle('is-hidden', !any)
     }
 
-    this.empty.classList.toggle('is-hidden', shown > 0)
+    empty.classList.toggle('is-hidden', shown > 0)
+  }
+  return {
+    get isOpen() {
+      return !root.classList.contains('is-hidden')
+    },
+    open,
+    close,
+    refresh,
   }
 }

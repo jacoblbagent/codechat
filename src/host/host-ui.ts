@@ -11,7 +11,7 @@
 /** File → Open Host Folder…, inserted after the plain Open Folder entry. */
 const MENU_ITEM =
   '<button class="menu-item" role="menuitem" data-command="open-host-folder" id="menu-open-host">' +
-  'Open Host Folder…<kbd>Ctrl+Alt+H</kbd></button>'
+  'Open Host Folder…<kbd>Ctrl+O</kbd></button>'
 
 /** The picker overlay, inserted just before the toast stack. */
 const PICKER = `
@@ -21,7 +21,11 @@ const PICKER = `
           <span class="host-title">Open Folder on Host</span>
           <button class="mini-btn" id="host-up" type="button" title="Parent folder">Up</button>
         </div>
-        <input id="host-path" class="palette-input" spellcheck="false" autocomplete="off"
+        <div class="host-recent is-hidden" id="host-recent">
+          <span class="host-recent-title">Recent</span>
+          <div class="host-recent-row" id="host-recent-row"></div>
+        </div>
+                <input id="host-path" class="palette-input" spellcheck="false" autocomplete="off"
                placeholder="/home/user/Code/project" aria-label="Folder path" />
         <div class="palette-list host-list" id="host-list" role="listbox" aria-label="Folders"></div>
         <div class="host-foot">
@@ -35,9 +39,32 @@ const PICKER = `
     </div>
 `
 
+
+/** Row of recent-host-folder buttons, injected into the welcome screen. */
+const RECENT = `
+  <div class="welcome-recent is-hidden" id="welcome-recent">
+    <div class="welcome-recent-title">Recent folders</div>
+    <div class="welcome-recent-row" id="welcome-recent-row"></div>
+  </div>
+`
+
 /** Picker styling, kept here for the same reason as the markup — nothing in a
  *  static build should even mention the dialog. Uses the app's CSS variables. */
 const PICKER_STYLES = `
+.welcome-recent { margin-top: 18px; text-align: left; }
+.welcome-recent-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-dim); margin-bottom: 8px; }
+.welcome-recent-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.recent-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: var(--radius-sm, 5px); border: 1px solid var(--border-soft); background: var(--bg-elevated, var(--bg-1)); color: var(--fg); font-size: 12px; cursor: pointer; max-width: 220px; }
+.recent-btn:hover { background: var(--hover-overlay); border-color: var(--border-strong); }
+.recent-btn svg { flex: 0 0 auto; }
+.recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.host-recent { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border-soft); overflow-x: auto; }
+.host-recent.is-hidden { display: none; }
+.host-recent-title { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-dim); flex: 0 0 auto; }
+.host-recent-row { display: flex; gap: 5px; flex-wrap: nowrap; }
+.host-recent-row .recent-btn { flex: 0 0 auto; font-size: 11px; padding: 4px 8px; }
+
 .host-picker { height: min(56vh, 460px); }
 .host-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -73,6 +100,7 @@ export function installHostUi(): void {
   const openFolder = document.querySelector<HTMLElement>('.menu-item[data-command="open-folder"]')
   openFolder?.insertAdjacentHTML('afterend', MENU_ITEM)
   document.getElementById('toasts')?.insertAdjacentHTML('beforebegin', PICKER)
+  document.getElementById('welcome')?.insertAdjacentHTML('beforeend', RECENT)
   const style = document.createElement('style')
   style.id = 'host-picker-styles'
   style.textContent = PICKER_STYLES

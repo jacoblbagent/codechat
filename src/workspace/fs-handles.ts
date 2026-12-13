@@ -1,17 +1,17 @@
 /**
- * Persistence for the directory the IDE last had open.
+ * Persistence for the folders the IDE last had open.
  *
  * A `FileSystemDirectoryHandle` is structured-cloneable, which is exactly what
  * IndexedDB stores — and exactly what `localStorage` cannot (it is string-only).
- * Keeping the handle there means a folder the user opened is still known to the
+ * Keeping the handle there means folders the user opened are still known to the
  * next page load: a reload, a Vite HMR reload while this app is being built, or
  * a fresh `dist` build served from the same origin.
  *
- * The handle coming back is not the same thing as the browser letting us *read*
+ * The handles coming back are not the same thing as the browser letting us *read*
  * it again. Permission is owned by the browser and checked separately with
- * `queryPermission` / `requestPermission` (see `Workspace.permission` and
- * `Workspace.requestPermission`): a granted handle reopens silently, one that
- * has slipped back to `prompt` needs a click, and a refused one is forgotten.
+ * `queryPermission` / `requestPermission` (see `directoryPermission` and
+ * `requestDirectoryPermission` in `workspace.ts`): granted handles reopen silently, ones that
+ * slipped back to `prompt` needs a click, and a refused one is forgotten.
  *
  * Nothing here is required for the app to work — every failure is swallowed and
  * reported as "no remembered folder", because the demo workspace is always a
@@ -21,7 +21,7 @@
 const DB_NAME = 'codechat.fs'
 const DB_VERSION = 1
 const STORE = 'handles'
-const DIR_KEY = 'lastDirectory'
+const WORKSPACE_KEY = 'lastWorkspace'
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -54,29 +54,35 @@ async function withStore<T>(
   }
 }
 
-/** Remember the directory, so the next load can offer it back. */
-export async function saveLastDirectory(handle: FileSystemDirectoryHandle): Promise<void> {
+/** Remember the folders, so the next load can offer them back. */
+export async function saveLastWorkspace(handles: FileSystemDirectoryHandle[]): Promise<void> {
   try {
-    await withStore('readwrite', (store) => store.put(handle, DIR_KEY))
+    await withStore('readwrite', (store) => store.put(handles, WORKSPACE_KEY))
   } catch {
-    /* private mode, quota, or a browser that will not clone the handle */
+    /* private mode, quota, or a browser that will not clone the handles */
   }
 }
 
-/** The remembered directory, or null when there is none (or it cannot be read). */
-export async function loadLastDirectory(): Promise<FileSystemDirectoryHandle | null> {
+/**
+ * The remembered folders, or null when there is none (or it cannot be read).
+ * Both the current array shape and the legacy single-handle entry are read, so
+ * workspaces saved before multi-root keep opening.
+ */
+export async function loadLastWorkspace(): Promise<FileSystemDirectoryHandle[] | null> {
   try {
-    const value = await withStore<unknown>('readonly', (store) => store.get(DIR_KEY))
-    return isDirectoryHandle(value) ? value : null
+    const value = await withStore<unknown>('readonly', (store) => store.get(WORKSPACE_KEY))
+    if (Array.isArray(value)) return value.filter(isDirectoryHandle)
+    if (isDirectoryHandle(value)) return [value]
+    return null
   } catch {
     return null
   }
 }
 
-/** Forget it — used when the folder is gone, or permission was refused. */
-export async function clearLastDirectory(): Promise<void> {
+/** Forget it — used when every folder is gone or refused. */
+export async function clearLastWorkspace(): Promise<void> {
   try {
-    await withStore('readwrite', (store) => store.delete(DIR_KEY))
+    await withStore('readwrite', (store) => store.delete(WORKSPACE_KEY))
   } catch {
     /* nothing to do: the entry was already unreachable */
   }

@@ -51,16 +51,18 @@
   --blue: #61afef;
   --blue-btn: #3a6ea5;
   --blue-btn-hover: #4b82bd;
-  --accent-soft: rgba(97, 175, 239, 0.16);
+  --accent-soft: rgba(97, 175, 239, 0.24);
   --violet: #c678dd;
   --green: #98c379;
   --red: #e06c75;
   --yellow: #e5c07b;
   --mark-bg: rgba(234, 92, 0, 0.33);
-  /* Search results: the box behind the matched text — VS Code's find-match
-     orange, the same wash the editor uses for the current find hit. */
+  /* Search results: the box behind the matched text — a red wash, matching
+     the strike-out used in the replace preview. */
   --bg-badge: #3a3f4b;
-  --search-match: rgba(234, 92, 0, 0.38);
+  --search-match: rgba(224, 108, 117, 0.34);
+  --search-del: rgba(224, 108, 117, 0.42);
+  --search-ins: rgba(86, 182, 194, 0.30);
   --red-soft: rgba(224, 108, 117, 0.12);
   --glow-green: rgba(152, 195, 121, 0.55);
 
@@ -140,7 +142,9 @@
   --yellow: #c18401;
   --mark-bg: rgba(255, 214, 0, 0.5);
   --bg-badge: #cfcfd2;
-  --search-match: rgba(234, 92, 0, 0.26);
+  --search-match: rgba(228, 86, 73, 0.30);
+  --search-del: rgba(228, 86, 73, 0.32);
+  --search-ins: rgba(64, 180, 190, 0.35);
   --red-soft: rgba(228, 86, 73, 0.1);
   --glow-green: rgba(80, 161, 79, 0.45);
 
@@ -261,9 +265,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border-bottom: 1px solid var(--border);
   padding: 0 8px;
   user-select: none;
+  /* Electron frameless: the bar is the window drag handle. Interactive
+     children opt out below. Ignored in a plain browser. */
+  -webkit-app-region: drag;
 }
+.titlebar button, .titlebar input, .titlebar a, .titlebar .menu-pop { -webkit-app-region: no-drag; }
 .titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .app-mark { display: flex; align-items: center; margin-left: 4px; }
+.cursor-history { display: flex; align-items: center; gap: 2px; margin-right: 2px; }
+.tb-btn:disabled { opacity: 0.35; cursor: default; }
+.tb-btn:disabled:hover { background: none; }
 .menubar { display: flex; gap: 2px; }
 .menubar-item {
   padding: 3px 7px; border-radius: 4px; color: var(--fg); font-size: 12px;
@@ -320,6 +331,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .tb-btn .icon-moon { display: none; }
 [data-theme='light'] .tb-btn .icon-sun { display: none; }
 [data-theme='light'] .tb-btn .icon-moon { display: block; }
+
+/* Frameless-window controls (Electron only; revealed by main.ts). */
+.win-controls { display: flex; align-items: stretch; align-self: stretch; margin-right: -8px; }
+.win-controls[hidden] { display: none; }
+.win-sep { width: 1px; background: var(--border); margin: 8px 6px 8px 4px; }
+.win-btn {
+  width: 42px; align-self: stretch; display: grid; place-items: center;
+  color: var(--fg); border-radius: 0;
+}
+.win-btn:hover { background: var(--hover-overlay-strong); }
+.win-btn.win-close:hover { background: #e81123; color: #fff; }
 
 /* ── Body ──────────────────────────────────────────────────── */
 .workbench {
@@ -389,6 +411,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   height: 28px; padding: 0 8px 0 16px; flex: none;
 }
 .view-title { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg); }
+.view-title.is-path { text-transform: none; letter-spacing: 0.02em; }
 .view-actions { display: flex; gap: 2px; }
 .mini-btn {
   height: 20px; min-width: 20px; padding: 0 4px;
@@ -560,21 +583,69 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .btn-primary { background: var(--blue-btn); color: var(--on-accent); }
 .btn-primary:hover { background: var(--blue-btn-hover); }
 .btn-primary:disabled { opacity: 0.45; cursor: default; }
-/* Search results — one collapsible group per file, VS Code's shape: the
-   relative path in link blue with the match count in parentheses after it,
-   and one clipped code line per hit led by its line number, the query boxed
-   in the find-match orange. */
-.search-results { display: flex; flex-direction: column; gap: 1px; }
+/* Search view — Zed's shape: rounded input fields with in-field toggles, a
+   replace row with a live diff preview (match struck in red, replacement in
+   teal), a "N results in M files - Open in editor" summary, and per-file
+   match counts as pills hugging the right edge of each group header. */
+.search-pane {
+  padding: 8px 6px 12px; display: flex; flex-direction: column; gap: 6px;
+  overflow: auto; flex: 1; min-height: 0;
+}
+.search-box { display: flex; flex-direction: column; gap: 5px; }
+.search-field {
+  position: relative; display: flex; align-items: center; flex: 1;
+  background: var(--bg-input); border: 1px solid transparent; border-radius: 6px;
+}
+.search-field:focus-within { border-color: var(--blue); }
+.search-input {
+  width: 100%; height: 28px; background: transparent; border: none; outline: none;
+  color: var(--fg-bright); padding: 0 78px 0 10px; font: inherit; font-size: 12.5px;
+}
+.search-input::placeholder { color: var(--fg-placeholder); }
+.search-toggles { position: absolute; right: 4px; display: flex; gap: 2px; }
+.search-toggle {
+  height: 20px; min-width: 22px; padding: 0 3px; display: grid; place-items: center;
+  background: transparent; border: none; border-radius: 4px; cursor: pointer;
+  color: var(--fg-dim); font-size: 11px; line-height: 1; user-select: none;
+}
+#search-word { text-decoration: underline; text-underline-offset: 2px; }
+.search-toggle:hover { color: var(--fg-bright); background: var(--hover-overlay-soft); }
+.search-toggle.is-active { color: var(--blue); background: var(--accent-soft); }
+.search-replace-row { display: flex; align-items: center; gap: 4px; }
+/* The expander sits left of the replace field, outside the box — collapsing
+   hides the field and the replace-all button, never the chevron itself. */
+.search-expand {
+  flex: none; width: 16px; height: 28px; display: grid; place-items: center;
+  background: transparent; border: none; border-radius: 3px; color: var(--fg-dim); cursor: pointer;
+}
+.search-expand:hover { color: var(--fg-bright); }
+.search-expand svg { transition: transform 0.1s; }
+.replace-collapsed .search-expand svg { transform: rotate(-90deg); }
+.replace-collapsed .search-replace-row .search-field,
+.replace-collapsed .search-replace-all { display: none; }
+.search-replace-all {
+  flex: none; width: 28px; height: 28px; display: grid; place-items: center;
+  background: transparent; border: none; border-radius: 6px; color: var(--fg-dim); cursor: pointer;
+}
+.search-replace-all:hover { color: var(--fg-bright); background: var(--hover-overlay-soft); }
+.search-summary { font-size: 12px; color: var(--fg-dim); padding: 0 6px; line-height: 18px; min-height: 18px; }
+.search-summary-sep { margin: 0 2px; }
+.search-summary-text.is-error { color: var(--red); }
+.search-open-editor {
+  background: none; border: none; padding: 0; cursor: pointer;
+  color: var(--blue); font: inherit; font-size: 12px;
+}
+.search-open-editor:hover { text-decoration: underline; }
+.search-results { display: flex; flex-direction: column; gap: 2px; }
 .search-group { display: flex; flex-direction: column; }
 .search-file {
   display: flex; align-items: center; gap: 5px;
-  height: 22px; padding: 0 6px; border-radius: 3px;
+  height: 24px; padding: 0 6px; border-radius: 4px;
   cursor: pointer; white-space: nowrap; user-select: none; overflow: hidden;
   font-size: 12.5px; color: var(--fg-bright);
 }
 .search-file:hover { background: var(--bg-hover); }
-/* Right chevron, turned down while the group is open — the fold state is the
-   only difference, so the two states cannot drift apart. */
+/* Down chevron while the group is open, right-pointing when folded. */
 .search-file .twisty {
   width: 14px; flex: none; color: var(--fg-dim);
   display: grid; place-items: center;
@@ -582,39 +653,57 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .search-group.is-collapsed .search-file .twisty { transform: none; }
 .search-file .ico { flex: none; display: grid; place-items: center; }
-/* The path hugs its own text instead of filling the row, so the count follows
-   the label as it does in VS Code. main.ts shortens a long path from the front;
-   the tail elision here is only the last-resort guard. */
-.search-file .path {
+/* The file name only (the full path rides on the row's tooltip); the pill
+   count is pushed to the right edge with margin-left: auto on the hover-only
+   replace button that precedes it. */
+.search-file .fname {
   flex: 0 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis;
-  color: var(--blue);
 }
+.search-file-replace {
+  flex: none; width: 20px; height: 20px; margin-left: auto;
+  display: grid; place-items: center; opacity: 0;
+  background: transparent; border: none; border-radius: 4px;
+  color: var(--fg-dim); cursor: pointer;
+}
+.search-file:hover .search-file-replace,
+.search-file-replace:focus-visible { opacity: 1; }
+.search-file-replace:hover { color: var(--fg-bright); background: var(--hover-overlay-soft); }
 .search-file .count {
-  flex: none; margin-left: 4px;
-  font-size: 11.5px; color: var(--fg-dim);
+  flex: none; min-width: 22px; height: 17px; padding: 0 7px;
+  display: grid; place-items: center; border-radius: 9px;
+  background: var(--bg-btn); color: var(--fg);
+  font-size: 10.5px; line-height: 1; text-align: center;
 }
 .search-group.is-collapsed .search-lines { display: none; }
-/* The snippet is one unbroken code line behind a right-aligned line number;
-   the tail is clipped instead of wrapped, so a long line never pushes the
-   panel wider. */
+/* One clipped code line per hit, indented under the file name; the tail is
+   clipped instead of wrapped, so a long line never pushes the panel wider. */
 .search-match {
-  display: flex; align-items: baseline; gap: 6px;
-  padding: 1px 6px 1px 20px; border-radius: 3px; cursor: pointer;
-  font: 12px/18px var(--mono); color: var(--fg);
+  display: flex; align-items: center; gap: 4px;
+  padding: 1px 4px 1px 12px; border-radius: 4px; cursor: pointer;
+  font: 12px/19px var(--mono); color: var(--fg);
   white-space: nowrap; overflow: hidden;
 }
 .search-match:hover { background: var(--bg-hover); }
-/* 4ch is what keeps every colon on one line: a file with four-digit line
-   numbers still right-aligns into the same gutter. */
-.search-match .ln {
-  flex: none; min-width: 4ch; text-align: right; color: var(--fg-dim);
+.search-match .snip { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+/* Row-level replace affordance — hover-only, pushed to the right edge. */
+.search-row-replace {
+  flex: none; width: 20px; height: 18px; margin-left: auto; opacity: 0;
+  display: grid; place-items: center;
+  background: transparent; border: none; border-radius: 4px;
+  color: var(--fg-dim); cursor: pointer;
 }
-.search-match .ln::after { content: ':'; }
-.search-match .snip { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.search-match mark {
-  background: var(--search-match); color: var(--fg-bright); border-radius: 2px;
+.search-match:hover .search-row-replace,
+.search-row-replace:focus-visible { opacity: 1; }
+.search-row-replace:hover { color: var(--fg-bright); background: var(--hover-overlay-soft); }
+.search-match mark { background: var(--search-match); color: var(--fg-bright); border-radius: 2px; }
+/* Replace preview: the matched text is struck through in red; the replacement
+   inserted in teal. */
+.search-match mark.search-del {
+  background: var(--search-del); color: var(--fg-bright);
+  text-decoration: line-through; text-decoration-thickness: 1.5px;
 }
+.search-match mark.search-ins { background: var(--search-ins); color: var(--fg-bright); }
 
 /* Editor area */
 .editor-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
@@ -641,13 +730,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-viewport { scrollbar-width: thin; }
 .tabs {
-  display: flex; height: 35px; background: var(--bg-side); flex: none;
+  display: flex; height: 30px; background: var(--bg-side); flex: none;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
 .tabs::-webkit-scrollbar { height: 0; }
 .tab {
   display: flex; align-items: center; gap: 7px;
-  padding: 0 10px; min-width: 120px; max-width: 200px;
+  padding: 0 7px; min-width: 110px; max-width: 200px;
   background: var(--bg-tab-inactive); color: var(--fg-dim);
   border-right: 1px solid var(--border); cursor: pointer;
   font-size: 13px; white-space: nowrap; border-top: 1px solid transparent;
@@ -951,6 +1040,37 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 .chat-tab:hover .chat-tab-x, .chat-tab.is-active .chat-tab-x { opacity: 0.7; }
 .chat-tab-x:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
+/* The ⓘ on a session tab: same reveal rule as the close button — it fades in
+   on hover and stays lit while its card is open. It is a sibling of the close
+   button, never a child of the name, so it never swallows the label's click. */
+.chat-tab-i {
+  flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
+  background: none; color: inherit; font: italic 10px/1 var(--mono);
+  opacity: 0; cursor: pointer;
+}
+.chat-tab:hover .chat-tab-i, .chat-tab.is-active .chat-tab-i,
+.chat-tab-i[aria-expanded="true"] { opacity: 0.7; }
+.chat-tab-i:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
+body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: grabbing; }
+
+/* ── Session id popover ─────────────────────────────────────── */
+.sid-pop {
+  position: fixed; z-index: 70; display: flex; flex-direction: column;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: var(--shadow-lg); overflow: hidden;
+  color: var(--fg-dim);
+}
+.sid-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px 6px; }
+.sid-label { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; color: var(--fg-dim); }
+.sid-copy {
+  font-size: 10px; padding: 2px 8px; border-radius: 3px; cursor: pointer;
+  border: 1px solid var(--border-strong); background: none; color: var(--fg-dim);
+}
+.sid-copy:hover { color: var(--fg-bright); border-color: var(--border-strong-hover); }
+.sid-id {
+  font-family: var(--mono); font-size: 11.5px; color: var(--fg-bright); line-height: 1.45;
+  padding: 0 9px 9px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
 
 .chat-scroll { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .chat-empty { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 14px 6px; }
@@ -968,6 +1088,12 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 .msg-role .who-user { color: var(--fg-dim); }
 .msg-role .who-ai { color: var(--violet); }
+/* User turns sit flush against the right edge, with a bounded body. */
+.msg.msg-user { align-items: flex-end; }
+.msg.msg-user .msg-role { flex-direction: row-reverse; }
+.msg.msg-user .msg-body { max-width: 85%; }
+.msg.msg-user .msg-images { justify-content: flex-end; }
+.msg.msg-user .msg-attachment { align-self: flex-end; max-width: 85%; }
 /* Turns span the panel's full width so code and diffs have room. */
 .msg-body { font-size: 13px; line-height: 1.6; color: var(--fg); word-wrap: break-word; }
 .msg-body > *:first-child { margin-top: 0; }
@@ -1012,6 +1138,25 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 .cb-btn[data-act='apply']:disabled { color: var(--fg-dim); }
 .codeblock pre { margin: 0; padding: 9px 11px; overflow-x: auto; }
 .codeblock code { font: 12px/1.55 var(--mono); color: var(--fg-code); white-space: pre; }
+/* Syntax tokens inside chat/preview code blocks (One Dark / One Light) */
+.tok-comment { color: #7f848e; font-style: italic; }
+.tok-keyword { color: #c678dd; }
+.tok-string  { color: #98c379; }
+.tok-number  { color: #d19a66; }
+.tok-constant { color: #d19a66; }
+.tok-type    { color: #e5c07b; }
+.tok-tag     { color: #e06c75; }
+.tok-attr    { color: #d19a66; }
+.tok-var     { color: #e06c75; }
+[data-theme='light'] .tok-comment { color: #a0a1a7; }
+[data-theme='light'] .tok-keyword { color: #a626a4; }
+[data-theme='light'] .tok-string  { color: #50a14f; }
+[data-theme='light'] .tok-number  { color: #b76b01; }
+[data-theme='light'] .tok-constant { color: #b76b01; }
+[data-theme='light'] .tok-type    { color: #c18401; }
+[data-theme='light'] .tok-tag     { color: #e45649; }
+[data-theme='light'] .tok-attr    { color: #b76b01; }
+[data-theme='light'] .tok-var     { color: #e45649; }
 
 .msg-actions { display: flex; gap: 4px; opacity: 0; transition: opacity 0.12s; }
 .msg:hover .msg-actions { opacity: 1; }
@@ -1048,14 +1193,75 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 
 /* ── Context ───────────────────────────────────────────────────
-   Two rows: the chunk Ctrl+L attached and the meter that says what the message
-   carries. The whole file and the live selection always go with it, so there is
-   no switch to read here — only what is attached and what it costs. */
+   One row, shown only while a Ctrl+L chunk is attached: the chunk itself.
+   The whole file and the live selection always go with the message, so there
+   is no switch to read here — only what is attached. */
 .chat-context {
   display: flex; flex-direction: column; gap: 7px; flex: none;
   padding: 8px 12px 9px; border-top: 1px solid var(--border);
   font-size: 11px; color: var(--fg-dim);
 }
+.chat-context:not(:has(.ctx-pin:not(.is-hidden))) { display: none; }
+
+/* Attached images staged in the composer: thumbnails with a remove control. */
+.image-strip {
+  display: flex; flex-wrap: wrap; gap: 6px; flex: none;
+  padding: 8px 12px 0;
+}
+.image-strip[hidden] { display: none; }
+.img-chip {
+  margin: 0; position: relative; display: inline-flex; border: 1px solid var(--border-strong);
+  border-radius: 6px; overflow: hidden; background: var(--bg-elevated);
+  line-height: 0;
+}
+.img-chip img { display: block; max-height: 76px; max-width: 140px; object-fit: cover; }
+.img-chip-x {
+  position: absolute; top: 2px; right: 2px; width: 17px; height: 17px; padding: 0;
+  border: none; border-radius: 4px; background: rgba(0, 0, 0, 0.55); color: #fff;
+  font: 12px/1 var(--ui); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.img-chip-x:hover { background: rgba(0, 0, 0, 0.8); color: #fff; }
+
+/* Add-image button in the composer controls row. */
+.attach-img-btn {
+  flex: none; width: 26px; height: 26px; padding: 0; border-radius: 5px;
+  color: var(--fg-dim); background: var(--bg-elevated); border: 1px solid var(--border-strong);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+.attach-img-btn:hover { color: var(--fg); background: var(--bg-elevated-hover); border-color: var(--border-strong-hover); }
+
+/* Images inside a user turn's bubble. */
+.msg-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.msg-images img {
+  display: block; max-height: 220px; max-width: 100%; object-fit: contain;
+  border: 1px solid var(--border-soft); border-radius: 6px; background: var(--bg-elevated);
+}
+
+/* The Ctrl+L code chunk carried by a user turn: a chip, with the code one click away. */
+.msg-attachment { margin: 2px 0; }
+.msg-attachment[hidden] { display: none; }
+.msg-attachment-btn {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 6px 3px 8px; background: var(--accent-soft);
+  border: 1px solid var(--border-soft); border-left: 2px solid var(--blue);
+  border-radius: 4px; color: var(--fg); font: 11px var(--mono);
+  cursor: pointer; text-align: left;
+}
+.msg-attachment-btn:hover { color: var(--fg-bright); background: var(--bg-elevated-hover); }
+.msg-attachment-btn svg { flex: none; color: var(--blue); }
+.msg-attachment-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.msg-attachment-code {
+  display: block; margin: 6px 0 0; max-height: 240px; overflow: auto;
+  padding: 8px 10px; background: var(--bg-elevated); border: 1px solid var(--border-soft);
+  border-radius: 6px; font: 11px/1.5 var(--mono); color: var(--fg);
+  white-space: pre-wrap; word-break: break-word;
+}
+.msg-attachment-code[hidden] { display: none; }
+
+.composer.is-drop { border-color: var(--blue); border-style: dashed; }
 
 /* The chunk Ctrl+L attached: a fact, not a switch. */
 .ctx-pin {
@@ -1076,39 +1282,7 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 .ctx-pin-x:hover { color: var(--fg-bright); background: var(--hover-overlay); }
 
-/* ── Context meter ─────────────────────────────────────────────
-   A composition bar (segments proportional to the whole) rather than a budget
-   bar, so a small selection stays visible next to a whole file. */
-.ctx-viz { display: flex; flex-direction: column; gap: 5px; }
-.ctx-viz-bar {
-  display: flex; gap: 1px; height: 4px; border-radius: 2px; overflow: hidden;
-  background: var(--bg-input);
-}
-/* Keep the empty track visible rather than collapsing to nothing. */
-.ctx-viz-bar:empty::after { content: ''; flex: 1; }
-.ctx-seg { height: 100%; min-width: 3px; }
-.ctx-seg.kind-file { background: var(--blue); }
-.ctx-seg.kind-selection { background: var(--green); }
-.ctx-seg.kind-pinned { background: var(--violet); }
-.ctx-viz-legend {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  font-size: 10.5px; line-height: 1.45;
-}
-.ctx-chip { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.ctx-chip::before {
-  content: ''; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--fg-dim); flex: none;
-}
-.ctx-chip.kind-file::before { background: var(--blue); }
-.ctx-chip.kind-selection::before { background: var(--green); }
-.ctx-chip.kind-pinned::before { background: var(--violet); }
-.ctx-chip b { color: var(--fg); font-weight: 500; font-family: var(--mono); }
-.ctx-chip.is-warn { color: var(--yellow); }
-.ctx-chip.is-warn::before { background: var(--yellow); }
-.ctx-viz-total {
-  margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums;
-}
-.ctx-viz-total.is-warn { color: var(--yellow); }
+
 
 /* ── Composer ──────────────────────────────────────────────────
    One card holding everything the next message is made of: what it will carry
@@ -1145,6 +1319,25 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 .chat-input:focus, .chat-input:focus-visible { outline: none; }
 .chat-input::placeholder { color: var(--fg-placeholder); }
 
+/* The @-mention picker that floats above the composer. */
+.mention-pop {
+  position: fixed; z-index: 70; display: flex; flex-direction: column;
+  max-height: 264px; overflow-y: auto; padding: 4px;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: var(--shadow-lg);
+}
+.mention-item {
+  display: flex; align-items: baseline; gap: 8px; width: 100%;
+  padding: 5px 8px; border: 0; border-radius: 4px; background: none;
+  color: inherit; text-align: left; cursor: pointer; min-width: 0;
+}
+.mention-item:hover, .mention-item.is-active { background: var(--bg-hover); }
+.mention-name { font-size: 12px; color: var(--fg-bright); flex: none; }
+.mention-dir {
+  font: 10px var(--mono); color: var(--fg-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+
 /* Controls row: thinking level then the model then stop/send, the whole cluster
    hugged to the right edge so it sits directly left of the send button. */
 .compose-row {
@@ -1174,6 +1367,37 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
   border: 1px solid var(--border-strong);
 }
 .compose-stop:hover { background: var(--bg-elevated-hover); }
+
+/* The tool calls the agent produces render as a fold per call in
+   the assistant message, styled like the thinking panel. */
+.compose-left { display: inline-flex; align-items: center; gap: 6px; }
+
+.tool-calls { display: flex; flex-direction: column; gap: 4px; margin: 0 0 9px; }
+.tool-call {
+  border: 1px solid var(--border-soft); border-radius: 8px;
+  background: var(--bg-code-head); font-size: 11px; overflow: hidden;
+}
+.tool-call summary {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; cursor: pointer; color: var(--fg-dim);
+  list-style: none; user-select: none;
+}
+.tool-call summary::-webkit-details-marker { display: none; }
+.tool-call-icon { flex: none; width: 1em; text-align: center; }
+.tool-call.is-ok .tool-call-icon { color: var(--green); }
+.tool-call.is-err .tool-call-icon { color: var(--red, #e06c75); }
+.tool-call.is-running .tool-call-icon { color: var(--fg-dim); }
+.tool-call-name { font-family: var(--mono); color: var(--fg); flex: none; }
+.tool-call-args {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono);
+}
+.tool-call-out {
+  margin: 0; padding: 6px 8px; max-height: 220px; overflow: auto;
+  border-top: 1px solid var(--border-soft);
+  font: 10.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
+  color: var(--fg-dim);
+}
 
 /* Thinking selector — a per-request reasoning level, persisted with the rest of
    the settings. 'Off' sends no reasoning fields at all. Bordered chip to match
@@ -1233,6 +1457,17 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 }
 .palette-item.is-sel { background: var(--bg-selected); color: var(--on-selected); }
 .palette-item .p-dir { color: var(--fg-dim); font-size: 11px; margin-left: auto; }
+.palette-foot {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; border-top: 1px solid var(--border-soft);
+}
+.palette-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: transparent; border: 1px solid transparent; border-radius: 4px;
+  color: var(--fg-dim); font: 11px var(--ui); padding: 3px 8px; cursor: pointer;
+}
+.palette-toggle:hover { color: var(--fg); background: var(--hover-overlay-soft); }
+.palette-toggle[aria-pressed="true"] { color: var(--fg); border-color: var(--border-strong); background: var(--bg-selected); }
 
 /* ── Delete confirmation ───────────────────────────────────── */
 /* Same overlay/palette shell as the quick-open list, so the dialog belongs to
@@ -1419,3 +1654,75 @@ button, a, input, select, textarea, label,
 }
 .scm-commit-static { cursor: default; }
 .scm-commit-static:hover { background: none; }
+
+/* Inline edit of a sent message */
+.edit-area {
+  width: 100%; box-sizing: border-box; resize: vertical;
+  font: 13px/1.5 inherit; font-family: inherit; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 9px; outline: none;
+}
+.edit-area:focus { border-color: var(--blue); }
+.edit-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; justify-content: flex-end; }
+
+/* File references in the chat panel (tool args, tool output, inline code) —
+   look like links, open the file in the editor. */
+.file-ref {
+  font: inherit; color: var(--blue); background: none; border: 0; padding: 0;
+  cursor: pointer; text-decoration: none; text-underline-offset: 2px;
+  border-radius: 3px;
+}
+.file-ref:hover { text-decoration: underline; }
+.file-ref:focus-visible { outline: 1px solid var(--blue); outline-offset: 1px; }
+.msg-body button.file-ref {
+  font-family: var(--mono); font-size: 12px; background: var(--bg-code-inline);
+  padding: 1px 5px; color: var(--blue);
+}
+.tool-call-out .file-ref { text-decoration: underline; text-decoration-style: dotted; }
+
+/* Floating "Attach" button shown over a transcript selection — the pointer
+   path to the same Ctrl+L attachment the editor has. */
+.chat-attach-btn {
+  position: fixed; z-index: 85;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 6px;
+  background: var(--bg-elevated); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  color: var(--fg); font-size: 11px; cursor: pointer;
+}
+.chat-attach-btn:hover { border-color: var(--blue); color: var(--fg-bright); }
+.chat-attach-btn[hidden] { display: none; }
+.chat-attach-btn svg { color: var(--blue); }
+
+/* ── Context insights popover ───────────────────────────────── */
+.ci-pop {
+  position: fixed; z-index: 70; display: flex; flex-direction: column;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.ci-head {
+  flex: none; padding: 6px 9px; font-size: 10px; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--fg-dim); border-bottom: 1px solid var(--border);
+}
+.ci-body { overflow-y: auto; padding: 8px 9px; display: flex; flex-direction: column; gap: 5px; }
+.ci-bar { height: 6px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; }
+.ci-bar-fill { height: 100%; background: var(--blue); border-radius: 3px; transition: width .2s ease; }
+.ci-bar-label { font-size: 10px; color: var(--fg-dim); }
+.ci-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 11px; }
+.ci-k { color: var(--fg-dim); flex: none; }
+.ci-v { color: var(--fg-bright); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ci-foot { margin-top: 2px; padding-top: 5px; border-top: 1px solid var(--border); font-size: 10px; color: var(--fg-dim); }
+.ci-note { font-size: 10px; line-height: 1.45; color: var(--fg-dim); padding-bottom: 2px; }
+.ci-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ci-refresh {
+  display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
+  border-radius: 4px; background: none; color: var(--fg-dim);
+}
+.ci-refresh:hover { background: var(--hover-overlay); color: var(--fg-bright); }
+.ci-refresh.is-spinning svg { animation: spin 0.9s linear infinite; }
+/* Linked file name in a codeblock head — the file the block targets. */
+.codeblock-head .cb-file {
+  font-family: var(--mono); font-size: 11px; color: var(--blue);
+  background: var(--bg-code-inline); padding: 1px 6px; border-radius: 4px;
+}
+.codeblock-head .cb-file:hover { text-decoration: underline; }

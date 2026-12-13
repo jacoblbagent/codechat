@@ -1,6 +1,8 @@
 node_modules/
 dist/
+/dist-electron/
 *.local
 .DS_Store
 .vite/
 *.log
+electron/dist/

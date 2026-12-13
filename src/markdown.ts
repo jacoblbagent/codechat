@@ -1,13 +1,20 @@
 /**
  * Minimal, dependency-free markdown → HTML renderer tuned for chat output.
+ * Fenced blocks are syntax-highlighted via Monaco's tokenizers (see monaco/highlight.ts).
  * Handles: fenced code blocks, ATX headings, lists, blockquotes, hr,
  * inline code, bold, italic, strikethrough, and links.
  */
+import { highlightCode } from './monaco/highlight'
 
 export interface RenderedMarkdown {
   html: string
   /** Raw source of every fenced code block, indexed by data-block. */
   blocks: string[]
+}
+
+export interface RenderOptions {
+  /** When set, inline code spans whose text it accepts render as file-ref links. */
+  isFileRef?: (code: string) => boolean
 }
 
 const ESC: Record<string, string> = {
@@ -22,7 +29,7 @@ export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ESC[c])
 }
 
-function inline(src: string): string {
+function inline(src: string, isFileRef?: (code: string) => boolean): string {
   let s = escapeHtml(src)
   // inline code (protect first so nothing else rewrites it)
   const codes: string[] = []
@@ -37,11 +44,18 @@ function inline(src: string): string {
   s = s.replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
   s = s.replace(/(^|[\s(])_([^_\n]+)_/g, '$1<em>$2</em>')
   s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>')
-  s = s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => `<code class="inline">${codes[Number(i)]}</code>`)
+  s = s.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => {
+    const code = codes[Number(i)]
+    if (isFileRef?.(code)) {
+      return `<button class="file-ref" data-path="${code}">${code}</button>`
+    }
+    return `<code class="inline">${code}</code>`
+  })
   return s
 }
 
-export function renderMarkdown(md: string): RenderedMarkdown {
+export function renderMarkdown(md: string, opts: RenderOptions = {}): RenderedMarkdown {
+  const isFileRef = opts.isFileRef
   const blocks: string[] = []
   const out: string[] = []
 
@@ -75,11 +89,8 @@ export function renderMarkdown(md: string): RenderedMarkdown {
           `<div class="codeblock-head"><span class="codeblock-lang">${escapeHtml(lang)}</span>` +
           `<span class="codeblock-actions">` +
           `<button class="cb-btn" data-act="copy">Copy</button>` +
-          `<button class="cb-btn" data-act="insert">Insert</button>` +
-          `<button class="cb-btn" data-act="apply">Replace file</button>` +
-          `<button class="cb-btn" data-act="file">New file</button>` +
           `</span></div>` +
-          `<pre><code>${escapeHtml(code)}</code></pre></div>`,
+          `<pre><code>${highlightCode(code, lang)}</code></pre></div>`,
       )
       continue
     }
@@ -97,7 +108,7 @@ export function renderMarkdown(md: string): RenderedMarkdown {
     if (h) {
       closeLists()
       const level = Math.min(h[1].length, 3)
-      out.push(`<h${level}>${inline(h[2])}</h${level}>`)
+      out.push(`<h${level}>${inline(h[2], isFileRef)}</h${level}>`)
       i++
       continue
     }
@@ -110,7 +121,7 @@ export function renderMarkdown(md: string): RenderedMarkdown {
         buf.push(lines[i].replace(/^\s*>\s?/, ''))
         i++
       }
-      out.push(`<blockquote>${inline(buf.join(' '))}</blockquote>`)
+      out.push(`<blockquote>${inline(buf.join(' '), isFileRef)}</blockquote>`)
       continue
     }
 
@@ -128,9 +139,9 @@ export function renderMarkdown(md: string): RenderedMarkdown {
       }
       out.push(
         '<table><thead><tr>' +
-          head.map((c) => `<th>${inline(c)}</th>`).join('') +
+          head.map((c) => `<th>${inline(c, isFileRef)}</th>`).join('') +
           '</tr></thead><tbody>' +
-          rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('') +
+          rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c, isFileRef)}</td>`).join('')}</tr>`).join('') +
           '</tbody></table>',
       )
       continue
@@ -146,7 +157,7 @@ export function renderMarkdown(md: string): RenderedMarkdown {
         out.push(`<${kind}>`)
         listStack.push(kind)
       }
-      out.push(`<li>${inline((ul ? ul[1] : ol![2]).trim())}</li>`)
+      out.push(`<li>${inline((ul ? ul[1] : ol![2]).trim(), isFileRef)}</li>`)
       i++
       continue
     }
@@ -173,7 +184,7 @@ export function renderMarkdown(md: string): RenderedMarkdown {
       buf.push(lines[i])
       i++
     }
-    out.push(`<p>${buf.map(inline).join('<br>')}</p>`)
+    out.push(`<p>${buf.map((l) => inline(l, isFileRef)).join('<br>')}</p>`)
   }
 
   closeLists()

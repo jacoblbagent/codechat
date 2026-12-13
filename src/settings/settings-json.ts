@@ -123,70 +123,58 @@ export interface SettingsJsonDeps {
 const APPLY_DELAY = 350
 const MODEL_URI = 'inmemory://codechat/settings.json'
 
-export class SettingsJsonView {
-  private deps: SettingsJsonDeps
-  private root: HTMLElement
-  private host: HTMLElement
-  private status: HTMLElement
-  private editor: monaco.editor.IStandaloneCodeEditor | null = null
-  private model: monaco.editor.ITextModel | null = null
+export function createSettingsJsonView(deps: SettingsJsonDeps) {
+  const root = document.getElementById('settings-json') as HTMLElement
+  const host = document.getElementById('sj-host') as HTMLElement
+  const status = document.getElementById('sj-status') as HTMLElement
+  let editor: monaco.editor.IStandaloneCodeEditor | null = null
+  let model: monaco.editor.ITextModel | null = null
   /** True while the app is the one writing, so the change handler stays quiet. */
-  private writing = false
+  let writing = false
   /** The text as last applied — the reference for "does the user have edits?". */
-  private appliedText = ''
-  private appliedValues: Record<string, string> = {}
-  private timer: number | null = null
+  let appliedText = ''
+  let appliedValues: Record<string, string> = {}
+  let timer: number | null = null
 
-  constructor(deps: SettingsJsonDeps) {
-    this.deps = deps
-    this.root = document.getElementById('settings-json') as HTMLElement
-    this.host = document.getElementById('sj-host') as HTMLElement
-    this.status = document.getElementById('sj-status') as HTMLElement
-  }
-
-  get isOpen(): boolean {
-    return !this.root.classList.contains('is-hidden')
-  }
-
-  open(): void {
-    this.mount()
-    this.root.classList.remove('is-hidden')
+  function open(): void {
+    mount()
+    root.classList.remove('is-hidden')
     // Always reopen on what is actually stored: other surfaces may have moved on
     // while this was hidden, and there is nothing worth preserving in stale text.
-    this.write(serializeSettings(this.deps.get))
-    this.appliedText = this.model?.getValue() ?? ''
-    this.appliedValues = snapshot(this.deps.get)
-    this.setStatus('')
-    this.editor?.layout()
-    this.editor?.focus()
+    write(serializeSettings(deps.get))
+    appliedText = model?.getValue() ?? ''
+    appliedValues = snapshot(deps.get)
+    setStatus('')
+    editor?.layout()
+    editor?.focus()
   }
 
-  close(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-      this.applyNow()
+  function close(): void {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+      applyNow()
     }
-    this.root.classList.add('is-hidden')
+    root.classList.add('is-hidden')
   }
 
   /** A setting changed somewhere else — patch this file to match. */
-  externalChange(): void {
-    if (!this.model) return
-    const now = snapshot(this.deps.get)
+  function externalChange(): void {
+    if (!model) return
+    const now = snapshot(deps.get)
     const changed = JSON_SETTINGS
       .map((def) => def.id)
-      .filter((id) => now[id] !== this.appliedValues[id])
+      .filter((id) => now[id] !== appliedValues[id])
     if (!changed.length) return
 
-    if ((this.model.getValue() ?? '') !== this.appliedText) {
+    if ((model.getValue() ?? '') !== appliedText) {
       // The user's text does not match what was last applied, so they are
       // mid-edit (or fixing an error). Do not overwrite their work.
-      this.setStatus('This file has edits that have not been applied', 'warn')
+      setStatus('This file has edits that have not been applied', 'warn')
       return
     }
 
-    let text = this.appliedText
+    let text = appliedText
     let patched = true
     for (const id of changed) {
       const next = patchValue(text, id, now[id])
@@ -196,22 +184,22 @@ export class SettingsJsonView {
       }
       text = next
     }
-    if (!patched) text = serializeSettings(this.deps.get)
+    if (!patched) text = serializeSettings(deps.get)
 
-    this.write(text)
-    this.appliedText = this.model?.getValue() ?? ''
-    this.appliedValues = now
-    this.setStatus(`Updated ${changed.length} setting${changed.length === 1 ? '' : 's'}`, 'ok')
+    write(text)
+    appliedText = model?.getValue() ?? ''
+    appliedValues = now
+    setStatus(`Updated ${changed.length} setting${changed.length === 1 ? '' : 's'}`, 'ok')
   }
 
   /* ── internals ────────────────────────────────────────────── */
 
-  private mount(): void {
-    if (this.editor) return
-    this.model = monaco.editor.createModel('', 'json', monaco.Uri.parse(MODEL_URI))
-    this.editor = monaco.editor.create(this.host, {
+  function mount(): void {
+    if (editor) return
+    model = monaco.editor.createModel('', 'json', monaco.Uri.parse(MODEL_URI))
+    editor = monaco.editor.create(host, {
       ...editorOptions(),
-      model: this.model,
+      model: model,
       minimap: { enabled: false },
       wordWrap: 'on',
       renderWhitespace: 'none',
@@ -221,30 +209,30 @@ export class SettingsJsonView {
       padding: { top: 8 },
       fixedOverflowWidgets: true,
     })
-    this.model.onDidChangeContent(() => {
-      if (this.writing) return
-      if (this.timer !== null) clearTimeout(this.timer)
-      this.timer = window.setTimeout(() => {
-        this.timer = null
-        this.applyNow()
+    model.onDidChangeContent(() => {
+      if (writing) return
+      if (timer !== null) clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = null
+        applyNow()
       }, APPLY_DELAY)
     })
   }
 
-  private applyNow(): void {
-    const model = this.model
-    if (!model) return
-    const text = model.getValue()
+  function applyNow(): void {
+    const m = model
+    if (!m) return
+    const text = m.getValue()
     const parsed = parseSettings(text)
 
     if (parsed.error) {
-      this.setStatus(`Not applied — ${parsed.error}`, 'err')
+      setStatus(`Not applied — ${parsed.error}`, 'err')
       return
     }
 
-    this.deps.apply(parsed.values)
-    this.appliedText = text
-    this.appliedValues = snapshot(this.deps.get)
+    deps.apply(parsed.values)
+    appliedText = text
+    appliedValues = snapshot(deps.get)
 
     const notes: string[] = []
     if (parsed.invalid.length) {
@@ -262,22 +250,30 @@ export class SettingsJsonView {
           .join(', ')}${parsed.unknown.length > 2 ? ', …' : ''})`,
       )
     }
-    this.setStatus(notes.length ? `Applied — ${notes.join(' · ')}` : 'Applied', notes.length ? 'warn' : 'ok')
+    setStatus(notes.length ? `Applied — ${notes.join(' · ')}` : 'Applied', notes.length ? 'warn' : 'ok')
   }
 
   /** Write text in without treating it as a user edit, and keep undo usable. */
-  private write(text: string): void {
-    const model = this.model
-    if (!model || model.getValue() === text) return
-    this.writing = true
-    model.pushEditOperations(null, [{ range: model.getFullModelRange(), text }], () => null)
-    this.writing = false
+  function write(text: string): void {
+    const m = model
+    if (!m || m.getValue() === text) return
+    writing = true
+    m.pushEditOperations(null, [{ range: m.getFullModelRange(), text }], () => null)
+    writing = false
   }
 
-  private setStatus(message: string, kind: 'ok' | 'warn' | 'err' | 'none' = 'none'): void {
-    this.status.textContent = message
-    this.status.classList.toggle('is-ok', kind === 'ok')
-    this.status.classList.toggle('is-warn', kind === 'warn')
-    this.status.classList.toggle('is-err', kind === 'err')
+  function setStatus(message: string, kind: 'ok' | 'warn' | 'err' | 'none' = 'none'): void {
+    status.textContent = message
+    status.classList.toggle('is-ok', kind === 'ok')
+    status.classList.toggle('is-warn', kind === 'warn')
+    status.classList.toggle('is-err', kind === 'err')
+  }
+  return {
+    get isOpen() {
+      return !root.classList.contains('is-hidden')
+    },
+    open,
+    close,
+    externalChange,
   }
 }

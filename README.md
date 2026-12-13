@@ -195,20 +195,21 @@ Pages on every push to `main`.
 index.html          full IDE shell (title bar → status bar)
 src/main.ts         app wiring: tabs, tree, commands, settings, layout
 src/chat.ts         chat panel: sessions, streaming, markdown rendering, code actions
-src/ollama.ts       Ollama client (NDJSON `/api/chat`) + the request shape
-src/scm.ts          staging area, commit records and their storage
-src/diff.ts         line-diff counts for the +12 −3 gutter
-src/models.ts       the local Ollama catalogue (/api/tags): fetch, cache, search, formatting
-src/model-picker.ts the searchable model picker (chat header + Settings)
+src/ollama/ollama.ts Ollama client (NDJSON `/api/chat`) + the request shape
+src/source-control/source-control.ts staging area, commit records and their storage
+src/source-control/diff.ts          line-diff counts for the +12 −3 gutter
+src/ollama/models.ts the local Ollama catalogue (/api/tags): fetch, cache, search, formatting
+src/ollama/model-picker.ts the searchable model picker (chat header + Settings)
 src/settings.ts     settings catalogue (VS Code core + CodeChat)
 src/settings-ui.ts  settings page renderer, scope filter
 src/settings-json.ts settings.json: serialise, parse, patch by key, Monaco view
-src/workspace.ts    in-memory + File System Access workspace, search, tree
+src/workspace/       in-memory + File System Access workspace, search, tree, workspace files, remembered handles
+src/host/            dev-only host bridge: fs handles, picker UI, terminal, recents, remote sessions
 src/monaco.ts       editor factory, workers, One Dark themes, file icons
 src/markdown.ts     dependency-free markdown renderer
 src/styles.css      One Dark Pro inspired styling
-server/host-fs-server.ts  dev-server bridge: folder picker, file IO, git, sessions (dev only)
-server/host-pty.ts        dev-server pty bridge for the integrated terminal (dev only)
+server/host-bridge.ts     dev-server bridge: folder picker, file IO, git, sessions (dev only)
+server/terminal-bridge.ts dev-server pty bridge for the integrated terminal (dev only)
 electron/             desktop shell (Electron); loads dist-electron/, not this tree
 ```
 

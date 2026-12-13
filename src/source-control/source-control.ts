@@ -61,25 +61,25 @@ export function revisionId(message: string, at: number, files: CommitFile[]): st
   return hash.toString(16).padStart(8, '0')
 }
 
-export class Repo {
+export function createRepo() {
   /** The workspace root these commits belong to. */
-  root = ''
-  commits: Commit[] = []
+  let root = ''
+  let commits: Commit[] = []
   /** Paths marked for the next commit. */
-  private staged = new Set<string>()
-  private store: Stored = { order: [], roots: {} }
-  private loaded = false
+  let staged = new Set<string>()
+  let store: Stored = { order: [], roots: {} }
+  let loaded = false
 
   /* ── storage ──────────────────────────────────────────────── */
 
-  private load(): void {
-    this.loaded = true
+  function load(): void {
+    loaded = true
     try {
       const raw = localStorage.getItem(KEY)
       if (!raw) return
       const parsed = JSON.parse(raw) as Stored
       if (!parsed || typeof parsed !== 'object' || !parsed.roots) return
-      this.store = {
+      store = {
         order: Array.isArray(parsed.order) ? parsed.order.filter((r) => typeof r === 'string') : [],
         roots: parsed.roots,
       }
@@ -89,30 +89,30 @@ export class Repo {
   }
 
   /** Point the repo at a workspace, restoring its history and staging. */
-  reset(root: string): void {
-    if (!this.loaded) this.load()
-    this.root = root
-    const state = this.store.roots[root]
-    this.commits = Array.isArray(state?.commits) ? state.commits.filter(isCommit) : []
-    this.staged = new Set(Array.isArray(state?.staged) ? state.staged.filter((p) => typeof p === 'string') : [])
+  function reset(newRoot: string): void {
+    if (!loaded) load()
+    root = newRoot
+    const state = store.roots[root]
+    commits = Array.isArray(state?.commits) ? state.commits.filter(isCommit) : []
+    staged = new Set(Array.isArray(state?.staged) ? state.staged.filter((p) => typeof p === 'string') : [])
   }
 
-  private persist(): void {
-    if (!this.root) return
-    this.store.roots[this.root] = { commits: this.commits, staged: [...this.staged] }
-    this.store.order = [this.root, ...this.store.order.filter((r) => r !== this.root)].slice(0, MAX_ROOTS)
-    for (const drop of Object.keys(this.store.roots)) {
-      if (!this.store.order.includes(drop)) delete this.store.roots[drop]
+  function persist(): void {
+    if (!root) return
+    store.roots[root] = { commits, staged: [...staged] }
+    store.order = [root, ...store.order.filter((r) => r !== root)].slice(0, MAX_ROOTS)
+    for (const drop of Object.keys(store.roots)) {
+      if (!store.order.includes(drop)) delete store.roots[drop]
     }
     try {
-      localStorage.setItem(KEY, JSON.stringify(this.store))
+      localStorage.setItem(KEY, JSON.stringify(store))
     } catch {
       // Over quota: keep the history's head rather than none of it.
       try {
-        this.store.roots[this.root] = { commits: this.commits.slice(0, 5), staged: [...this.staged] }
-        this.store.order = [this.root]
-        this.store.roots = { [this.root]: this.store.roots[this.root] }
-        localStorage.setItem(KEY, JSON.stringify(this.store))
+        store.roots[root] = { commits: commits.slice(0, 5), staged: [...staged] }
+        store.order = [root]
+        store.roots = { [root]: store.roots[root] }
+        localStorage.setItem(KEY, JSON.stringify(store))
       } catch {
         /* private mode — the history lives for this tab only */
       }
@@ -121,31 +121,31 @@ export class Repo {
 
   /* ── staging ──────────────────────────────────────────────── */
 
-  isStaged(path: string): boolean {
-    return this.staged.has(path)
+  function isStaged(path: string): boolean {
+    return staged.has(path)
   }
 
   /** Drop staged paths that are no longer changed (after a save or discard). */
-  pruneStaged(changed: string[]): void {
+  function pruneStaged(changed: string[]): void {
     const live = new Set(changed)
     let dropped = false
-    for (const path of [...this.staged]) {
+    for (const path of [...staged]) {
       if (!live.has(path)) {
-        this.staged.delete(path)
+        staged.delete(path)
         dropped = true
       }
     }
-    if (dropped) this.persist()
+    if (dropped) persist()
   }
 
-  stage(paths: string[]): void {
-    for (const path of paths) this.staged.add(path)
-    this.persist()
+  function stage(paths: string[]): void {
+    for (const path of paths) staged.add(path)
+    persist()
   }
 
-  unstage(paths: string[]): void {
-    for (const path of paths) this.staged.delete(path)
-    this.persist()
+  function unstage(paths: string[]): void {
+    for (const path of paths) staged.delete(path)
+    persist()
   }
 
   /* ── commits ──────────────────────────────────────────────── */
@@ -154,26 +154,40 @@ export class Repo {
    * Record a commit. Returns null when it would be empty — a commit with no
    * message or no files is not a commit.
    */
-  commit(message: string, files: CommitFile[]): Commit | null {
+  function commit(message: string, files: CommitFile[]): Commit | null {
     const text = message.trim()
     if (!text || !files.length) return null
 
     const at = Date.now()
-    const commit: Commit = { id: revisionId(text, at, files), message: text, at, files }
-    this.commits.unshift(commit)
-    if (this.commits.length > MAX_COMMITS) this.commits.length = MAX_COMMITS
-    for (const file of files) this.staged.delete(file.path)
-    this.persist()
-    return commit
+    const next: Commit = { id: revisionId(text, at, files), message: text, at, files }
+    commits.unshift(next)
+    if (commits.length > MAX_COMMITS) commits.length = MAX_COMMITS
+    for (const file of files) staged.delete(file.path)
+    persist()
+    return next
   }
 
   /** The content a commit captured for a path, if it captured one. */
-  contentIn(commit: Commit, path: string): string | undefined {
-    return commit.files.find((f) => f.path === path)?.content
+  function contentIn(c: Commit, path: string): string | undefined {
+    return c.files.find((f) => f.path === path)?.content
   }
 
-  find(id: string): Commit | undefined {
-    return this.commits.find((c) => c.id === id)
+  function find(id: string): Commit | undefined {
+    return commits.find((c) => c.id === id)
+  }
+
+  return {
+    get root() { return root },
+    set root(v: string) { root = v },
+    get commits() { return commits },
+    isStaged,
+    pruneStaged,
+    stage,
+    unstage,
+    commit,
+    contentIn,
+    find,
+    reset,
   }
 }
 

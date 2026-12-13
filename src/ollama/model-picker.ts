@@ -34,167 +34,151 @@ export interface ModelPickerDeps {
 /** Rendering 465 rows to show the 8 that fit is wasted work. */
 const RENDER_CAP = 150
 
-export class ModelPicker {
-  private anchor: HTMLElement
-  private deps: ModelPickerDeps
-  private pop: HTMLElement
-  private search: HTMLInputElement
-  private list: HTMLElement
-  private foot: HTMLElement
+export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
+  const pop = document.createElement('div')
+  const search: HTMLInputElement = document.createElement('input')
+  const list = document.createElement('div')
+  const foot = document.createElement('div')
 
-  private models: OllamaModel[] | null = null
-  private loading = false
-  private error = ''
-  private open = false
-  private query = ''
+  let models: OllamaModel[] | null = cachedModels()
+  let loading = false
+  let error = ''
+  let open = false
+  let query = ''
 
-  constructor(anchor: HTMLElement, deps: ModelPickerDeps) {
-    this.anchor = anchor
-    this.deps = deps
-    this.models = cachedModels()
-
-    this.pop = document.createElement('div')
-    this.pop.className = 'mp-pop is-hidden'
-    this.pop.setAttribute('role', 'dialog')
-    this.pop.setAttribute('aria-label', 'Select a model')
+    pop.className = 'mp-pop is-hidden'
+    pop.setAttribute('role', 'dialog')
+    pop.setAttribute('aria-label', 'Select a model')
 
     const head = document.createElement('div')
     head.className = 'mp-head'
 
-    this.search = document.createElement('input')
-    this.search.type = 'text'
-    this.search.className = 'mp-search'
-    this.search.placeholder = 'Search models…'
-    this.search.setAttribute('aria-label', 'Search models')
-    this.search.autocomplete = 'off'
-    this.search.addEventListener('input', () => {
-      this.query = this.search.value
-      this.renderList()
+    search.type = 'text'
+    search.className = 'mp-search'
+    search.placeholder = 'Search models…'
+    search.setAttribute('aria-label', 'Search models')
+    search.autocomplete = 'off'
+    search.addEventListener('input', () => {
+      query = search.value
+      renderList()
     })
-    this.search.addEventListener('keydown', (e) => this.onKey(e))
+    search.addEventListener('keydown', (e) => onKey(e))
 
-    head.append(this.search)
+    head.append(search)
 
-    this.list = document.createElement('div')
-    this.list.className = 'mp-list'
-    this.list.setAttribute('role', 'listbox')
+    list.className = 'mp-list'
+    list.setAttribute('role', 'listbox')
 
-    this.foot = document.createElement('div')
-    this.foot.className = 'mp-foot'
+    foot.className = 'mp-foot'
 
-    this.pop.append(head, this.list, this.foot)
-    document.body.appendChild(this.pop)
+    pop.append(head, list, foot)
+    document.body.appendChild(pop)
 
-    this.anchor.addEventListener('click', (e) => {
+    anchor.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
-      this.toggle()
+      toggle()
     })
     // The trigger is a toggle, so it reports its own state.
-    this.anchor.setAttribute('aria-haspopup', 'dialog')
-    this.anchor.setAttribute('aria-expanded', 'false')
+    anchor.setAttribute('aria-haspopup', 'dialog')
+    anchor.setAttribute('aria-expanded', 'false')
 
     // A click anywhere else closes. Registered on the document so it also
     // catches clicks on surfaces behind the popover.
     document.addEventListener('click', (e) => {
-      if (!this.open) return
+      if (!open) return
       const t = e.target as Node
-      if (this.pop.contains(t) || this.anchor.contains(t)) return
-      this.close()
+      if (pop.contains(t) || anchor.contains(t)) return
+      close()
     })
     document.addEventListener('keydown', (e) => {
-      if (this.open && e.key === 'Escape') {
+      if (open && e.key === 'Escape') {
         e.stopPropagation()
-        this.close()
-        this.anchor.focus()
+        close()
+        anchor.focus()
       }
     })
-    window.addEventListener('resize', () => this.open && this.position())
-    document.getElementById('chat-scroll')?.addEventListener('scroll', () => this.open && this.position())
-  }
-
-  get isOpen(): boolean {
-    return this.open
-  }
+    window.addEventListener('resize', () => open && position())
+    document.getElementById('chat-scroll')?.addEventListener('scroll', () => open && position())
 
   /** Re-read the committed value, e.g. after the settings page changed it. */
-  sync(): void {
-    if (this.open) this.renderList()
+  function sync(): void {
+    if (open) renderList()
   }
 
-  toggle(): void {
-    if (this.open) this.close()
-    else this.show()
+  function toggle(): void {
+    if (open) close()
+    else show()
   }
 
-  show(): void {
-    this.open = true
+  function show(): void {
+    open = true
     // Always open on the full list: a filter left over from last time would
     // silently hide the pinned current model.
-    this.query = ''
-    this.search.value = ''
-    this.pop.classList.remove('is-hidden')
-    this.anchor.setAttribute('aria-expanded', 'true')
-    this.position()
-    this.search.focus()
-    this.renderList()
-    if (!this.models) void this.fetch()
+    query = ''
+    search.value = ''
+    pop.classList.remove('is-hidden')
+    anchor.setAttribute('aria-expanded', 'true')
+    position()
+    search.focus()
+    renderList()
+    if (!models) void fetch()
   }
 
-  close(): void {
-    this.open = false
-    this.pop.classList.add('is-hidden')
-    this.anchor.setAttribute('aria-expanded', 'false')
+  function close(): void {
+    open = false
+    pop.classList.add('is-hidden')
+    anchor.setAttribute('aria-expanded', 'false')
   }
 
-  private async fetch(): Promise<void> {
-    if (this.loading || this.models) return
-    this.loading = true
-    this.error = ''
-    this.renderList()
+  async function fetch(): Promise<void> {
+    if (loading || models) return
+    loading = true
+    error = ''
+    renderList()
     try {
-      this.models = await loadModels()
+      models = await loadModels()
     } catch (err) {
-      this.error = (err as Error).message || 'Could not reach Ollama'
-      this.models = null
+      error = (err as Error).message || 'Could not reach Ollama'
+      models = null
     }
-    this.loading = false
-    if (this.open) this.renderList()
+    loading = false
+    if (open) renderList()
   }
 
-  private retry(): void {
-    this.models = null
-    this.error = ''
-    void this.fetch()
+  function retry(): void {
+    models = null
+    error = ''
+    void fetch()
   }
 
-  private position(): void {
-    const r = this.anchor.getBoundingClientRect()
+  function position(): void {
+    const r = anchor.getBoundingClientRect()
     const width = Math.min(420, Math.max(280, window.innerWidth - 24))
-    this.pop.style.width = `${width}px`
+    pop.style.width = `${width}px`
 
     // Prefer below the trigger; flip above when there is no room.
     const spaceBelow = window.innerHeight - r.bottom - 12
     const spaceAbove = r.top - 12
     const height = Math.min(360, Math.max(spaceBelow, 200))
     if (spaceBelow < 220 && spaceAbove > spaceBelow) {
-      this.pop.style.top = 'auto'
-      this.pop.style.bottom = `${window.innerHeight - r.top + 6}px`
-      this.pop.style.maxHeight = `${Math.min(360, spaceAbove)}px`
+      pop.style.top = 'auto'
+      pop.style.bottom = `${window.innerHeight - r.top + 6}px`
+      pop.style.maxHeight = `${Math.min(360, spaceAbove)}px`
     } else {
-      this.pop.style.bottom = 'auto'
-      this.pop.style.top = `${r.bottom + 6}px`
-      this.pop.style.maxHeight = `${height}px`
+      pop.style.bottom = 'auto'
+      pop.style.top = `${r.bottom + 6}px`
+      pop.style.maxHeight = `${height}px`
     }
 
     const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8)
-    this.pop.style.left = `${left}px`
+    pop.style.left = `${left}px`
   }
 
-  private onKey(e: KeyboardEvent): void {
-    const rows = [...this.list.querySelectorAll<HTMLElement>('.mp-row')]
+  function onKey(e: KeyboardEvent): void {
+    const rows = [...list.querySelectorAll<HTMLElement>('.mp-row')]
     if (!rows.length) return
-    const active = this.list.querySelector<HTMLElement>('.mp-row.is-active')
+    const active = list.querySelector<HTMLElement>('.mp-row.is-active')
     let i = active ? rows.indexOf(active) : -1
 
     if (e.key === 'ArrowDown') {
@@ -207,7 +191,7 @@ export class ModelPicker {
       e.preventDefault()
       const pick = active ?? rows[0]
       const id = pick?.dataset.modelId
-      if (id) this.commit(id, pick!.dataset.custom === '1')
+      if (id) commit(id, pick!.dataset.custom === '1')
       return
     } else if (e.key === 'Home') {
       i = 0
@@ -225,56 +209,56 @@ export class ModelPicker {
     next.scrollIntoView({ block: 'nearest' })
   }
 
-  private commit(id: string, custom = false): void {
-    if (!custom && id === this.deps.get()) {
-      this.close()
+  function commit(id: string, custom = false): void {
+    if (!custom && id === deps.get()) {
+      close()
       return
     }
-    this.deps.set(id)
+    deps.set(id)
     rememberModel(id)
-    this.close()
-    this.deps.toasts?.(custom ? `Model set to ${id}` : `Model: ${shortModelName(id)}`)
-    this.deps.onChange?.()
+    close()
+    deps.toasts?.(custom ? `Model set to ${id}` : `Model: ${shortModelName(id)}`)
+    deps.onChange?.()
   }
 
   /* ── render ───────────────────────────────────────────────── */
 
-  private renderList(): void {
-    this.list.replaceChildren()
+  function renderList(): void {
+    list.replaceChildren()
 
-    if (this.loading) {
-      this.foot.textContent = 'Loading local models…'
+    if (loading) {
+      foot.textContent = 'Loading local models…'
       return
     }
 
-    const all = this.models
+    const all = models
     if (!all) {
       const note = document.createElement('div')
       note.className = 'mp-note'
-      note.textContent = this.error || 'No models loaded yet.'
-      this.list.appendChild(note)
-      this.appendFallbackAndCustom()
-      this.renderFoot(FALLBACK_MODELS.length)
+      note.textContent = error || 'No models loaded yet.'
+      list.appendChild(note)
+      appendFallbackAndCustom()
+      renderFoot(FALLBACK_MODELS.length)
       return
     }
 
-    const matches = searchModels(all, { query: this.query })
+    const matches = searchModels(all, { query: query })
 
-    if (!matches.length && !this.customCandidate()) {
+    if (!matches.length && !customCandidate()) {
       const note = document.createElement('div')
       note.className = 'mp-note'
       note.textContent = 'No local models match that search.'
-      this.list.appendChild(note)
-      this.renderFoot(0)
+      list.appendChild(note)
+      renderFoot(0)
       return
     }
 
-    const current = this.deps.get()
+    const current = deps.get()
     // The catalogue is newest-first, so the model in force can be 300 rows
     // down. Pin it — a picker that will not show you what is selected is
     // asking you to trust it.
-    const pinned = this.query ? undefined : all.find((m) => m.id === current)
-    const recents = this.query
+    const pinned = query ? undefined : all.find((m) => m.id === current)
+    const recents = query
       ? []
       : recentModels()
           .map((id) => all.find((m) => m.id === id))
@@ -282,14 +266,14 @@ export class ModelPicker {
 
     // A free-text id the catalogue does not contain is still selectable —
     // a model may have just been pulled and the cache is a few minutes old.
-    const custom = this.customCandidate()
-    if (custom) this.list.appendChild(this.rowFor({ model: custom, custom: true }))
+    const custom = customCandidate()
+    if (custom) list.appendChild(rowFor({ model: custom, custom: true }))
 
     let rendered = 0
     const shown = new Set<string>()
     const push = (m: OllamaModel): void => {
       if (rendered >= RENDER_CAP) return
-      this.list.appendChild(this.rowFor({ model: m, current }))
+      list.appendChild(rowFor({ model: m, current }))
       shown.add(m.id)
       rendered += 1
     }
@@ -297,7 +281,7 @@ export class ModelPicker {
       const h = document.createElement('div')
       h.className = 'mp-group'
       h.textContent = label
-      this.list.appendChild(h)
+      list.appendChild(h)
     }
 
     if (pinned) {
@@ -313,51 +297,51 @@ export class ModelPicker {
       push(m)
     }
 
-    this.renderFoot(matches.length, rendered)
+    renderFoot(matches.length, rendered)
   }
 
-  private appendFallbackAndCustom(): void {
-    const custom = this.customCandidate()
-    if (custom) this.list.appendChild(this.rowFor({ model: custom, custom: true }))
-    const current = this.deps.get()
-    for (const m of this.models ?? FALLBACK_MODELS) {
-      this.list.appendChild(this.rowFor({ model: m, current }))
+  function appendFallbackAndCustom(): void {
+    const custom = customCandidate()
+    if (custom) list.appendChild(rowFor({ model: custom, custom: true }))
+    const current = deps.get()
+    for (const m of models ?? FALLBACK_MODELS) {
+      list.appendChild(rowFor({ model: m, current }))
     }
   }
 
   /** The typed text, when it looks like a model id we do not have. */
-  private customCandidate(): OllamaModel | null {
-    const q = this.query.trim()
+  function customCandidate(): OllamaModel | null {
+    const q = query.trim()
     if (!q || /\s/.test(q)) return null
     const known =
-      this.models?.some((m) => m.id === q) ?? FALLBACK_MODELS.some((m) => m.id === q)
+      models?.some((m) => m.id === q) ?? FALLBACK_MODELS.some((m) => m.id === q)
     // Shaped like a real entry so the row renderer needs no special case
     // beyond the `custom` flag; the context is simply unknown.
     return known ? null : { id: q, name: q, context: 0, size: 0, created: 0, parameterSize: '', quantization: '' }
   }
 
-  private renderFoot(total: number, rendered = total): void {
-    if (this.error) {
-      this.foot.replaceChildren()
+  function renderFoot(total: number, rendered = total): void {
+    if (error) {
+      foot.replaceChildren()
       const msg = document.createElement('span')
       msg.className = 'mp-foot-msg'
-      msg.textContent = `${this.error} —`
+      msg.textContent = `${error} —`
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'mp-retry'
       btn.textContent = 'Retry'
-      btn.addEventListener('click', () => this.retry())
-      this.foot.append(msg, btn)
+      btn.addEventListener('click', () => retry())
+      foot.append(msg, btn)
       return
     }
-    const n = this.models?.length ?? 0
-    this.foot.textContent =
+    const n = models?.length ?? 0
+    foot.textContent =
       rendered < total
         ? `Showing ${rendered} of ${total} matches — keep typing to narrow.`
         : `${total} ${total === 1 ? 'model' : 'models'}${n && total !== n ? ` of ${n}` : ''}`
   }
 
-  private rowFor(opts: {
+  function rowFor(opts: {
     model: OllamaModel
     current?: string
     custom?: boolean
@@ -417,7 +401,16 @@ export class ModelPicker {
     }
 
     row.append(left, right)
-    row.addEventListener('click', () => this.commit(model.id, opts.custom === true))
+    row.addEventListener('click', () => commit(model.id, opts.custom === true))
     return row
+  }
+  return {
+    get isOpen() {
+      return open
+    },
+    sync,
+    toggle,
+    show,
+    close,
   }
 }

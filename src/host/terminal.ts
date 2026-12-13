@@ -7,7 +7,7 @@
  * static build never bundles it. The panel markup lives in index.html and
  * stays hidden there; this module owns showing, hiding and wiring it.
  *
- * Protocol (matches host-pty.ts): binary frames both ways carry raw bytes;
+ * Protocol (matches terminal-bridge.ts): binary frames both ways carry raw bytes;
  * text frames client->server are {"cols","rows"} resize requests; text frames
  * server->client carrying {"exit":code} mean the shell ended.
  */

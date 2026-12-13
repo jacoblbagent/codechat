@@ -22,19 +22,21 @@ import * as path from 'node:path'
 import * as pty from 'node-pty'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { Plugin } from 'vite'
-import { confine, rootDir } from './host-fs-server'
+import { confineToRoot, resolveSharedRoot } from './host-bridge.js'
 
 const MAX_SESSIONS = 8
 
-export function hostPty(): Plugin {
+/**
+ * Attach the pty websocket to any HTTP server (the Vite dev server, or the
+ * embedded server the Electron shell runs). Handles only `/api/host/pty`
+ * upgrades; everything else is left to the caller's own upgrade listeners.
+ */
+export function attachPty(server: { on(event: 'upgrade', listener: (req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void): void }): void {
   let sessions = 0
-  return {
-    name: 'codechat-host-pty',
-    apply: 'serve',
-    configureServer(server) {
+  {
       const wss = new WebSocketServer({ noServer: true })
 
-      server.httpServer?.on('upgrade', (req, socket, head) => {
+      server.on('upgrade', (req, socket, head) => {
         const url = new URL(req.url ?? '', 'http://localhost')
         const pathname = url.pathname.replace(/\/+$/, '')
         // Accept both /api/host/pty and the base-prefixed /codechat/api/host/pty.
@@ -61,11 +63,11 @@ export function hostPty(): Plugin {
         wss.handleUpgrade(req, socket, head, (ws) => {
           // Working directory: the folder the IDE has open when it came from
           // the bridge, else the bridge root. Confined like every other path.
-          const root = rootDir()
+          const root = resolveSharedRoot()
           const cwdParam = url.searchParams.get('cwd') ?? ''
           let cwd = root
           if (cwdParam) {
-            try { cwd = confine(root, cwdParam) } catch { cwd = root }
+            try { cwd = confineToRoot(root, cwdParam) } catch { cwd = root }
           }
 
           const shell = process.env.SHELL || '/bin/bash'
@@ -110,6 +112,15 @@ export function hostPty(): Plugin {
           ws.on('error', () => { try { child.kill() } catch { /* already gone */ } })
         })
       })
+  }
+}
+
+export function hostPty(): Plugin {
+  return {
+    name: 'codechat-host-pty',
+    apply: 'serve',
+    configureServer(server) {
+      if (server.httpServer) attachPty(server.httpServer)
     },
   }
 }

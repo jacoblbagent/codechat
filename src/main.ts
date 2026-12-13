@@ -1,4 +1,4 @@
-import type { ChatPanel } from './chat'
+import type { ChatPanel } from './chats'
 import { copyText } from './clipboard'
 import { renderMarkdown } from './markdown'
 import { DEFAULT_MODEL, OLLAMA_BASE, type ReasoningEffort } from './ollama'
@@ -13,16 +13,17 @@ import {
   setMonacoTheme,
   type ThemeName,
   uriFor,
-} from './monaco'
-import { diffStat, type DiffStat } from './diff'
-import { clearLastDirectory, loadLastDirectory, saveLastDirectory } from './fs-handles'
-import { ModelPicker } from './model-picker'
-import { fmtAgo, Repo, type Commit, type CommitFile } from './scm'
-import { installSemanticColours } from './semantic'
+} from './monaco/monaco'
+import { diffStat, type DiffStat } from './source-control'
+import { clearLastWorkspace, loadLastWorkspace, saveLastWorkspace } from './workspace/fs-handles'
+import { createModelPicker, type ModelPickerDeps } from './ollama'
+import { fmtAgo, createRepo, type Commit, type CommitFile } from './source-control'
+import { installSemanticColours } from './monaco/semantic'
 import { buildMonacoOptions, defaultCore, settingById, type SettingDef } from './settings'
-import { JSON_SETTINGS, SettingsJsonView } from './settings-json'
-import { SettingsPage } from './settings-ui'
-import { Workspace, type RefreshStats, type SearchHit, type WsFile } from './workspace'
+import { JSON_SETTINGS, createSettingsJsonView, parseSettings } from './settings'
+import { createSettingsPage } from './settings'
+import { createWorkspace, canOpenDirectory, directoryPermission, requestDirectoryPermission, searchRegex, expandReplacement, adjustCase, type RefreshStats, type SearchHit, type SearchOptions, type WsFile, type TreeNode } from './workspace/workspace'
+import { serializeWorkspaceFile, parseWorkspaceFile } from './workspace/workspace-file'
 import {
   forgetHostPath,
   hostAvailable,
@@ -47,8 +48,10 @@ import {
   lastHostPath,
   rememberHostPath,
   type HostEntry,
-} from './host-fs'
-import { installHostUi } from './host-ui'
+} from './host/host-fs'
+import { installHostUi } from './host/host-ui'
+import { recentHostFolders, rememberRecentHostFolder } from './host/recent-folders'
+import { runAgentTool, type AgentToolResult } from './agent'
 
 /* ══════════════════════════════════════════════════════════════
    Settings + UI state (localStorage only — keys never leave this browser)
@@ -201,7 +204,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T
 
 /**
- * The picker's elements, looked up on demand. They only exist when host-ui.ts
+ * The picker's elements, looked up on demand. They only exist when host/host-ui.ts
  * injected the markup, and a function (rather than a constant) is what lets a
  * build drop these ids along with the rest of the bridge.
  */
@@ -217,7 +220,7 @@ function hostEls() {
 
 /* The host-folder picker belongs to the dev server, not to the app: its markup
    is injected here so index.html carries none of it, and the whole feature folds
-   out of a static build (see host-ui.ts / host-fs.ts). */
+   out of a static build (see host/host-ui.ts / host/host-fs.ts). */
 if (import.meta.env.DEV) installHostUi()
 
 const els = {
@@ -235,11 +238,16 @@ const els = {
   diffOpenFile: $<HTMLButtonElement>('diff-open-file'),
   diffClose: $<HTMLButtonElement>('diff-close'),
   wsName: $('ws-name'),
+  explorerTitle: $('explorer-title'),
   searchInput: $<HTMLInputElement>('search-input'),
   searchResults: $('search-results'),
+  searchBox: $('search-box'),
+  searchSummary: $('search-summary'),
+  replaceInput: $<HTMLInputElement>('replace-input'),
   quickOpen: $('quick-open'),
   quickInput: $<HTMLInputElement>('quick-input'),
   quickList: $('quick-list'),
+  quickHiddenToggle: $('quick-hidden-toggle'),
   toasts: $('toasts'),
   chatResizer: $('chat-resizer'),
   sidebarResizer: $('sidebar-resizer'),
@@ -261,6 +269,7 @@ const els = {
   scmEmptyTitle: $('scm-empty-title'),
   scmEmptyHint: $('scm-empty-hint'),
   thinkSelect: $<HTMLSelectElement>('think-select'),
+  ctxSelect: $<HTMLSelectElement>('ctx-select'),
   btnSettings: $('btn-open-settings'),
 }
 
@@ -268,7 +277,7 @@ const els = {
    State
    ══════════════════════════════════════════════════════════════ */
 
-const workspace = new Workspace()
+const workspace = createWorkspace()
 let settings = loadSettings()
 const ui = loadUi()
 
@@ -421,11 +430,99 @@ monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
 
 editor.onDidChangeCursorPosition((e) => {
   els.sbPos.textContent = `Ln ${e.position.lineNumber}, Col ${e.position.column}`
+  scheduleCursorHistory()
 })
 
-editor.onDidChangeCursorSelection(() => {
-  if (chat) chat.refreshContextViz()
-})
+/* ── Cursor history ───────────────────────────────────────────
+   Back/forward through every distinct cursor position the user settles on
+   (browser-history model: list + index). Rapid moves coalesce — the position
+   is recorded ~350ms after the cursor stops moving. Entries only cover
+   workspace files; preview tabs are never recorded. */
+interface CursorEntry { path: string; lineNumber: number; column: number }
+let positionList: CursorEntry[] = []
+let positionIndex = -1
+let restoringHistory = false
+let cursorSettleTimer: number | null = null
+let lastRecordedKey: string | null = null
+
+const btnBack = document.getElementById('btn-back') as HTMLButtonElement | null
+const btnForward = document.getElementById('btn-forward') as HTMLButtonElement | null
+
+function cursorEntryKey(entry: CursorEntry): string {
+  return `${entry.path}:${entry.lineNumber}:${entry.column}`
+}
+function isFilePath(path: string | null): path is string {
+  return !!path && !isSpecialId(path) && !!workspace.get(path)
+}
+function updateHistoryButtons(): void {
+  if (btnBack) btnBack.disabled = positionIndex <= 0
+  if (btnForward) btnForward.disabled = positionIndex >= positionList.length - 1
+}
+function scheduleCursorHistory(): void {
+  if (cursorSettleTimer !== null) clearTimeout(cursorSettleTimer)
+  if (restoringHistory) return
+  cursorSettleTimer = window.setTimeout(() => {
+    cursorSettleTimer = null
+    if (restoringHistory) return
+    const path = activePath
+    const model = editor.getModel()
+    const pos = editor.getPosition()
+    if (!isFilePath(path) || !model || !pos) return
+    const entry = { path, lineNumber: pos.lineNumber, column: pos.column }
+    const key = cursorEntryKey(entry)
+    if (key === lastRecordedKey) return
+    positionList = positionList.slice(0, positionIndex + 1)
+    positionList.push(entry)
+    if (positionList.length > 60) positionList.shift()
+    positionIndex = positionList.length - 1
+    lastRecordedKey = key
+    updateHistoryButtons()
+  }, 350)
+}
+function restoreHistoryEntry(entry: CursorEntry): void {
+  restoringHistory = true
+  try {
+    if (entry.path !== activePath) openFile(entry.path, true)
+    else editor.focus()
+    const model = editor.getModel()
+    if (model) {
+      let line = Math.min(entry.lineNumber, model.getLineCount())
+      const lineLen = model.getLineLength(line)
+      const column = Math.max(1, Math.min(entry.column, lineLen + 1))
+      editor.setPosition({ lineNumber: line, column })
+      lastRecordedKey = `${entry.path}:${line}:${column}`
+    }
+    editor.focus()
+  } finally {
+    restoringHistory = false
+  }
+  updateHistoryButtons()
+}
+function goBack(): void {
+  if (positionIndex <= 0) return
+  positionIndex--
+  clearTimeout(cursorSettleTimer ?? undefined)
+  cursorSettleTimer = null
+  restoreHistoryEntry(positionList[positionIndex])
+}
+function goForward(): void {
+  if (positionIndex < 0 || positionIndex >= positionList.length - 1) return
+  positionIndex++
+  clearTimeout(cursorSettleTimer ?? undefined)
+  cursorSettleTimer = null
+  restoreHistoryEntry(positionList[positionIndex])
+}
+btnBack?.addEventListener('click', () => goBack())
+btnForward?.addEventListener('click', () => goForward())
+/* Browser-chord fallback so the same history works with focus outside Monaco. */
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.code !== 'Minus') return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.shiftKey) goForward()
+  else goBack()
+}, true)
+updateHistoryButtons()
 
 editor.onDidChangeModelContent(() => {
   const path = currentModelPath()
@@ -438,7 +535,6 @@ editor.onDidChangeModelContent(() => {
   renderTabs()
   renderTree()
   renderScm()
-  if (chat) chat.refreshContextViz()
   scheduleAutoSave()
 })
 
@@ -478,12 +574,12 @@ const OPEN_FILE_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="no
    ══════════════════════════════════════════════════════════════
 
    A static browser IDE has no repository to talk to, so this does not pretend to
-   be git — `src/scm.ts` says exactly what a commit is here and what it is not.
+   be git — `src/source-control/source-control.ts` says exactly what a commit is here and what it is not.
    What the panel can honour is the workflow around it: which files have moved
    away from their last saved or committed content, which of those are staged for
    the next commit, the commit itself, and the history of what was committed. */
 
-const repo = new Repo()
+const repo = createRepo()
 /** Commit ids whose file list is open. Kept outside the DOM: the list is
  *  rebuilt on every keystroke in the editor. */
 const expandedCommits = new Set<string>()
@@ -508,7 +604,7 @@ function scmChanges(): ScmChange[] {
 
 /** Keep the repo pointed at the open workspace, and forget staging that went stale. */
 function syncRepo(changed: WsFile[]): void {
-  if (repo.root !== workspace.rootName) repo.reset(workspace.rootName)
+  if (repo.root !== workspace.identity) repo.reset(workspace.identity)
   repo.pruneStaged(changed.map((f) => f.path))
 }
 
@@ -725,7 +821,7 @@ function scmCommitRow(commit: Commit): HTMLElement {
    The panel shows the repository the workspace lives in: branch,
    staged and unstaged changes straight from `git status`, diffs
    from `git diff`, commits via `git commit`. The localStorage
-   stand-in in scm.ts is only used when there is no repository
+   stand-in in source-control/source-control.ts is only used when there is no repository
    (or no bridge, e.g. a static build).
    ══════════════════════════════════════════════════════════════ */
 
@@ -760,6 +856,8 @@ let diffRefreshTimer: number | null = null
 /** The host-bridge directory of the open workspace, or null when bridgeless. */
 function gitDir(): string | null {
   if (!import.meta.env.DEV) return null
+  const root = workspace.roots.find((r) => !!r.hostPath) ?? workspace.roots[0]
+  if (root?.hostPath) return root.hostPath
   return hostRootOf(workspace.rootHandle) || null
 }
 
@@ -775,7 +873,12 @@ function gitWsPrefix(): string | null {
 const repoToWs = (p: string): string | null => {
   const prefix = gitWsPrefix()
   if (prefix === null) return null
-  return prefix ? (p.startsWith(prefix) ? p.slice(prefix.length) : null) : p
+  const rel = prefix ? (p.startsWith(prefix) ? p.slice(prefix.length) : null) : p
+  if (rel === null) return null
+  // Workspace paths are root-prefixed — the layout is <rootName>/<relPath>.
+  const primaryRootName = workspace.roots[0]?.name
+  if (!primaryRootName) return rel
+  return `${primaryRootName}/${rel}`
 }
 
 async function refreshGit(): Promise<void> {
@@ -1238,7 +1341,7 @@ function syncBranchLabel(): void {
   els.sbBranchName.textContent = gitState?.branch
     ? gitState.branch
     : workspace.isRealDirectory
-      ? workspace.rootName
+      ? workspace.displayName
       : 'browser'
 }
 
@@ -1365,7 +1468,6 @@ function discardScmFile(path: string): void {
   renderTabs()
   renderTree()
   renderScm()
-  if (chat) chat.refreshContextViz()
   toast(`Discarded changes in ${path}`, 'ok')
 }
 
@@ -1397,7 +1499,6 @@ async function commitScm(): Promise<void> {
       refreshActiveDiffSoon()
       renderTabs()
       renderTree()
-      chat?.refreshContextViz()
     } catch (err) {
       toast(`git commit: ${(err as Error).message.split('\n')[0]}`, 'err')
     }
@@ -1439,7 +1540,6 @@ async function commitScm(): Promise<void> {
   renderTabs()
   renderTree()
   renderScm()
-  if (chat) chat.refreshContextViz()
   toast(`Committed ${commit.id} \u2014 ${applied.length} file${applied.length === 1 ? '' : 's'}`, 'ok')
   if (failed.length) toast(`Could not commit ${failed.join(', ')}`, 'err')
 }
@@ -1454,7 +1554,6 @@ function restoreFromCommit(commitId: string, path: string): void {
   renderTabs()
   renderTree()
   renderScm()
-  if (chat) chat.refreshContextViz()
   toast(`Restored ${path} from ${commitId}`, 'ok')
 }
 
@@ -1635,7 +1734,7 @@ interface Session {
 function saveSession(): void {
   if (!workspace.isRealDirectory) return
   const session: Session = {
-    root: workspace.rootName,
+    root: workspace.identity,
     tabs: openTabs.filter((t) => !isSpecialId(t)),
     active: activePath && !isSpecialId(activePath) ? activePath : null,
   }
@@ -1760,6 +1859,7 @@ function closeTab(path: string): void {
       editor.setModel(null)
       hidePreviews()
       els.welcome.classList.remove('is-hidden')
+      if (import.meta.env.DEV) renderRecentFolders()
       chat?.setActiveFile()
     }
   }
@@ -1919,6 +2019,16 @@ els.mdPreview.addEventListener('click', (e) => {
   void copyText(code).then((ok) => toast(ok ? 'Code copied' : 'Clipboard unavailable', ok ? 'ok' : 'err'))
 })
 
+/* The tab strip is a horizontal scroller with no visible scrollbar, and a
+   wheel can't scroll it natively in this engine — translate the wheel to
+   horizontal scroll instead of doing nothing. */
+els.tabs.addEventListener('wheel', (e) => {
+  const delta = e.deltaX !== 0 ? e.deltaX : e.deltaY
+  if (delta === 0) return
+  e.preventDefault()
+  els.tabs.scrollLeft += delta
+}, { passive: false })
+
 function renderTabs(): void {
   els.tabs.innerHTML = ''
   for (const id of openTabs) {
@@ -1970,13 +2080,13 @@ function renderTabs(): void {
 type MenuEntry =
   | { sep: true }
   | {
-      sep?: false
-      label: string
-      shortcut?: string
-      title?: string
-      disabled?: boolean
-      run: () => void
-    }
+    sep?: false
+    label: string
+    shortcut?: string
+    title?: string
+    disabled?: boolean
+    run: () => void
+  }
 
 // One floating menu serves both the editor tabs and the explorer rows: it opens
 // at the pointer, so a second container would only duplicate the dismissal,
@@ -1992,11 +2102,36 @@ document.body.appendChild(popupMenu)
  * falls back to the workspace name in front of the relative path.
  */
 function absolutePathFor(path: string): string {
-  if (import.meta.env.DEV) {
-    const root = hostRootOf(workspace.rootHandle)
-    if (root) return joinPath(root, path)
+  const located = workspace.rootFor(path)
+  if (import.meta.env.DEV && located?.root.hostPath) {
+    // Absolute host path for the file's root — prefer the real host path.
+    return joinPath(located.root.hostPath, located.rel)
   }
-  return `${workspace.rootName}/${path}`
+  return path
+}
+
+/** Normalize a model-emitted file reference to a workspace-relative path,
+ *  or null when it cannot name one (absolute path outside the host root). */
+function wsRef(raw: string): string | null {
+  let p = raw.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^\.\//, '')
+  p = p.replace(/:\d+(:\d+)?$/, '')
+  if (p.startsWith('/')) {
+    if (!import.meta.env.DEV) return null
+    // Absolute path — resolve against each host-backed root.
+    for (const root of workspace.roots) {
+      if (!root.hostPath) continue
+      if (p === root.hostPath) return null
+      if (p.startsWith(`${root.hostPath}/`)) {
+        return `${root.name}/${p.slice(root.hostPath.length + 1)}`
+      }
+    }
+    return null
+  }
+  // Plain relative ref — if it already names a root, keep it; otherwise seed it
+  // with the primary root (the single-root, unprefixed case).
+  const firstSegment = p.split('/')[0]
+  if (workspace.roots.some((r) => r.name === firstSegment)) return p
+  return workspace.roots[0] ? `${workspace.roots[0].name}/${p}` : p
 }
 
 function copyToClipboard(text: string, message: string): void {
@@ -2043,23 +2178,23 @@ function tabMenuEntries(path: string): MenuEntry[] {
     },
     ...(isMarkdownPath(path)
       ? [
-          { sep: true } as const,
-          {
-            label: previewOpen ? 'Show Markdown Preview' : 'Render Markdown',
-            title: `Open a rendered view of ${path} in a new tab`,
-            run: () => openMarkdownPreview(path),
-          },
-        ]
+        { sep: true } as const,
+        {
+          label: previewOpen ? 'Show Markdown Preview' : 'Render Markdown',
+          title: `Open a rendered view of ${path} in a new tab`,
+          run: () => openMarkdownPreview(path),
+        },
+      ]
       : []),
     ...(isHtmlPath(path)
       ? [
-          { sep: true } as const,
-          {
-            label: 'Show in Browser',
-            title: `Render ${path} in a browser preview tab`,
-            run: () => openHtmlPreview(path),
-          },
-        ]
+        { sep: true } as const,
+        {
+          label: 'Show in Browser',
+          title: `Render ${path} in a browser preview tab`,
+          run: () => openHtmlPreview(path),
+        },
+      ]
       : []),
     { sep: true },
     {
@@ -2083,8 +2218,8 @@ function tabMenuEntries(path: string): MenuEntry[] {
     { sep: true },
     {
       label: 'Delete File…',
-      title: workspace.rootHandle ? `Delete ${absolute}` : 'Open a folder to delete files',
-      disabled: !workspace.rootHandle,
+      title: workspace.rootFor(path)?.root.handle ? `Delete ${absolute}` : 'Open a folder to delete files',
+      disabled: !workspace.rootFor(path)?.root.handle,
       run: () => deleteFromMenu(path),
     },
   ]
@@ -2222,7 +2357,7 @@ function showConfirm(title: string, pathText: string, note: string, confirmLabel
 
 /** Delete a file from the workspace, on the far side of that confirmation. */
 function deleteFromMenu(path: string): void {
-  const onDisk = !!workspace.rootHandle
+  const onDisk = !!workspace.rootFor(path)?.root.handle
   void confirmDelete(path, onDisk).then((confirmed) => {
     if (!confirmed) return
     void workspace.delete(path).then(
@@ -2323,8 +2458,8 @@ function treeMenuEntries(node: { path: string; kind: 'dir' | 'file' }): MenuEntr
     { sep: true },
     {
       label: 'Delete File…',
-      title: workspace.rootHandle ? `Delete ${absolute}` : 'Open a folder to delete files',
-      disabled: !workspace.rootHandle,
+      title: workspace.rootFor(node.path)?.root.handle ? `Delete ${absolute}` : 'Open a folder to delete files',
+      disabled: !workspace.rootFor(node.path)?.root.handle,
       run: () => deleteFromMenu(node.path),
     },
   ]
@@ -2340,28 +2475,7 @@ function openTreeMenu(path: string, kind: 'dir' | 'file', x: number, y: number):
 
 function renderTree(): void {
   els.tree.innerHTML = ''
-  const nodes = workspace.tree()
-
-  // The root folder is a row of its own, above its contents, the way VS Code's
-  // workspace row sits above the tree. Its twisty folds the whole tree away.
-  const rootRow = document.createElement('div')
-  rootRow.className = workspace.rootCollapsed ? 'row' : 'row is-open'
-  rootRow.style.paddingLeft = '6px'
-  rootRow.setAttribute('role', 'treeitem')
-  rootRow.tabIndex = 0
-  rootRow.title = workspace.rootName
-  rootRow.innerHTML =
-    `<span class="twisty"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg></span>` +
-    `<span class="ico">${folderIcon(!workspace.rootCollapsed)}</span>` +
-    `<span class="name">${escapeHtml(workspace.rootName)}</span>`
-  rootRow.addEventListener('click', () => workspace.toggleRoot())
-  rootRow.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      workspace.toggleRoot()
-    }
-  })
-  els.tree.appendChild(rootRow)
+  const rootTrees = workspace.treeRoots()
 
   // Right-clicking a row selects it the way VS Code does, so it is obvious
   // which row the menu belongs to. hideMenu() clears the highlight.
@@ -2381,15 +2495,11 @@ function renderTree(): void {
     return true
   }
 
-  const build = (list: typeof nodes, depth: number, container: HTMLElement): void => {
+  const build = (list: TreeNode[], depth: number, container: HTMLElement): void => {
     for (const node of list) {
       const row = document.createElement('div')
       row.className = 'row'
       row.style.paddingLeft = `${6 + depth * 12}px`
-      // Indent guides: the CSS paints one line per ancestor level, so it needs
-      // the depth. Only nested rows get them — a depth 0 row has no ancestor
-      // marker to line up under, and a zero-width guide box would let the
-      // gradient repeat across the whole row instead.
       row.style.setProperty('--d', String(depth))
       if (depth > 0) row.classList.add('guides')
       row.setAttribute('role', 'treeitem')
@@ -2445,19 +2555,61 @@ function renderTree(): void {
     }
   }
 
-  // A folded root leaves its row as the whole tree.
-  if (!workspace.rootCollapsed) {
-    if (nodes.length) {
-      build(nodes, 1, els.tree)
-    } else {
-      const hint = document.createElement('div')
-      hint.className = 'row'
-      hint.style.color = 'var(--fg-dim)'
-      hint.textContent = 'No files — open a folder.'
-      els.tree.appendChild(hint)
+  // Each root is a row of its own, above its contents — one per folder in the
+  // workspace. Its twisty folds the folder's subtree away.
+  for (const rootNode of rootTrees) {
+    const rootName = rootNode.name
+    const collapsed = workspace.isRootCollapsed(rootName)
+    const rootRow = document.createElement('div')
+    rootRow.className = collapsed ? 'row' : 'row is-open'
+    rootRow.style.paddingLeft = '6px'
+    rootRow.setAttribute('role', 'treeitem')
+    rootRow.tabIndex = 0
+    rootRow.title = rootName
+    rootRow.innerHTML =
+      `<span class="twisty"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg></span>` +
+      `<span class="ico">${folderIcon(!collapsed)}</span>` +
+      `<span class="name">${escapeHtml(rootName)}</span>`
+    rootRow.addEventListener('click', () => workspace.toggleRoot(rootName))
+    rootRow.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        workspace.toggleRoot(rootName)
+      }
+    })
+    els.tree.appendChild(rootRow)
+
+    if (!collapsed) {
+      if (rootNode.children.length) {
+        build(rootNode.children, 1, els.tree)
+      } else {
+        const hint = document.createElement('div')
+        hint.className = 'row'
+        hint.style.color = 'var(--fg-dim)'
+        hint.textContent = 'No files'
+        els.tree.appendChild(hint)
+      }
     }
   }
-  els.wsName.textContent = workspace.rootName
+
+  if (!rootTrees.length) {
+    const hint = document.createElement('div')
+    hint.className = 'row'
+    hint.style.color = 'var(--fg-dim)'
+    hint.textContent = 'No files — open a folder.'
+    els.tree.appendChild(hint)
+  }
+
+  els.wsName.textContent = workspace.displayName
+  updateWindowTitle()
+  // A single open root folder names the view, VS Code-style; the blank
+  // window keeps the generic "Explorer" label.
+  if (els.explorerTitle) {
+    const single = workspace.roots.length === 1
+    els.explorerTitle.textContent = single ? `/${workspace.rootName}` : 'Explorer'
+    els.explorerTitle.classList.toggle('is-path', single)
+    els.explorerTitle.title = single ? `/${workspace.rootName}` : ''
+  }
   syncBranchLabel()
 }
 
@@ -2466,21 +2618,129 @@ function renderTree(): void {
    ══════════════════════════════════════════════════════════════ */
 
 let searchTimer: number | undefined
-els.searchInput.addEventListener('input', () => {
+const rerunSearchDebounced = () => {
   window.clearTimeout(searchTimer)
   searchTimer = window.setTimeout(runSearch, 160)
+}
+
+/* ── Search history ───────────────────────────────────────────
+   ArrowUp/ArrowDown in the search input walk the previous searches
+   (localStorage, most-recent-first, capped at 50). Enter commits the
+   current query into the history. */
+const SEARCH_HISTORY_KEY = 'codechat.searchHistory.v1'
+const SEARCH_HISTORY_MAX = 50
+
+function loadSearchHistory(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEARCH_HISTORY_KEY) ?? '[]') as unknown
+    if (!Array.isArray(raw)) return []
+    return raw.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, SEARCH_HISTORY_MAX)
+  } catch {
+    return []
+  }
+}
+
+function pushSearchHistory(query: string): void {
+  const q = query.trim()
+  if (!q) return
+  const next = [q, ...loadSearchHistory().filter((x) => x !== q)].slice(0, SEARCH_HISTORY_MAX)
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next))
+}
+
+let historyIndex = -1
+let historyDraft = ''
+
+const restoreCursor = (input: HTMLInputElement): void => {
+  const len = input.value.length
+  input.setSelectionRange(len, len)
+}
+
+els.searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    pushSearchHistory(els.searchInput.value)
+    historyIndex = -1
+    historyDraft = ''
+    return
+  }
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+  const history = loadSearchHistory()
+  if (!history.length) return
+  e.preventDefault()
+  if (e.key === 'ArrowUp') {
+    if (historyIndex === -1) {
+      historyDraft = els.searchInput.value
+      historyIndex = 0
+    } else if (historyIndex < history.length - 1) {
+      historyIndex++
+    }
+  } else {
+    if (historyIndex === -1) return
+    if (historyIndex <= 0) {
+      historyIndex = -1
+      els.searchInput.value = historyDraft
+      historyDraft = ''
+      restoreCursor(els.searchInput)
+      rerunSearchDebounced()
+      return
+    }
+    historyIndex--
+  }
+  els.searchInput.value = history[historyIndex]
+  restoreCursor(els.searchInput)
+  rerunSearchDebounced()
 })
 
-/* VS Code's result rows show one clipped line per hit. The window is sized to
-   the panel — a fixed character count would be cut off by the row's own
-   overflow in a narrow sidebar and take the match with it. 7.3px is the 12px
-   mono advance; the line-number column and the row's padding eat ~64px. */
-const SNIPPET_PX_PER_CHAR = 7.3
-const SNIPPET_CHROME_PX = 64
+els.searchInput.addEventListener('input', () => {
+  historyIndex = -1
+  historyDraft = ''
+})
+els.searchInput.addEventListener('input', rerunSearchDebounced)
+els.replaceInput.addEventListener('input', rerunSearchDebounced)
 
-function snippetChars(): number {
+/* In-field toggles mutate searchOpts and rerun; the replace-preview and the
+   result counts both ride the same regex builder, so one re-run covers them. */
+for (const [id, key] of [
+  ['search-case', 'caseSensitive'],
+  ['search-word', 'wholeWord'],
+  ['search-regex', 'regex'],
+  ['replace-preserve', 'preserveCase'],
+] as const) {
+  document.getElementById(id)?.addEventListener('click', (e) => {
+    const btn = e.currentTarget as HTMLButtonElement
+    searchOpts[key] = !searchOpts[key]
+    btn.classList.toggle('is-active', searchOpts[key])
+    btn.setAttribute('aria-pressed', String(searchOpts[key]))
+    runSearch()
+  })
+}
+document.getElementById('search-replace-toggle')?.addEventListener('click', (e) => {
+  const collapsed = els.searchBox.classList.toggle('replace-collapsed')
+    ; (e.currentTarget as HTMLButtonElement).setAttribute('aria-expanded', String(!collapsed))
+})
+document.getElementById('replace-all-btn')?.addEventListener('click', () => doReplace())
+
+/* Zed-style project search: in-field case / word / regex toggles, a replace
+   row with a live preview (the match struck out in red, the replacement
+   inserted in teal), a "N results in M files - Open in editor" summary and a
+   per-file match pill on the group header. Rows show the raw line with no
+   gutter — the window is sized to the panel instead. 7.3px is the 12px mono
+   advance. */
+/* Row indent + gaps + the always-reserved replace affordance (when the
+   replace preview is live) — the window is the panel width minus this. */
+const SNIPPET_PX_PER_CHAR = 7.3
+/* Default row: 12px indent + 4px right padding + 4px gap, plus safe margin. */
+const SNIPPET_CHROME_PX = 20
+/* Replace preview adds a 20px hover-only button and its 4px gap. */
+const SNIPPET_CHROME_PX_REPLACE = 44
+
+/* Toggle state lives for the session; both inputs rerun the search (the
+   replace preview rides the same pass). */
+const searchOpts: SearchOptions = { caseSensitive: false, wholeWord: false, regex: false, preserveCase: false }
+
+function snippetChars(replaceActive: boolean): number {
   const width = els.searchResults.clientWidth || 240
-  return Math.max(12, Math.floor((width - SNIPPET_CHROME_PX) / SNIPPET_PX_PER_CHAR))
+  const chrome = replaceActive ? SNIPPET_CHROME_PX_REPLACE : SNIPPET_CHROME_PX
+  return Math.max(12, Math.floor((width - chrome) / SNIPPET_PX_PER_CHAR))
 }
 
 /** Context kept before the match: about a third of the window, so the match
@@ -2489,26 +2749,81 @@ function snippetLead(chars: number): number {
   return Math.min(24, Math.max(4, Math.round(chars / 3)))
 }
 
-/** Escape `text` for HTML and wrap every match of `needle` in `<mark>`. */
-function markMatches(text: string, needle: string): string {
-  const re = new RegExp(`(${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
-  let out = ''
+interface Segment { text: string; kind: 'plain' | 'match' | 'ins' }
+
+/** Split `line` into plain/match segments. When `replacement` is non-null an
+ *  `ins` segment (the expanded, optionally case-preserving replacement) is
+ *  inserted after each match — the preview shows the line as it will read. */
+function decorateLine(line: string, re: RegExp, replacement: string | null): Segment[] {
+  const segs: Segment[] = []
   let last = 0
-  for (const m of text.matchAll(re)) {
-    const at = m.index ?? 0
-    out += escapeHtml(text.slice(last, at)) + `<mark>${escapeHtml(m[0])}</mark>`
-    last = at + m[0].length
+  re.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(line)) !== null) {
+    if (m.index > last) segs.push({ text: line.slice(last, m.index), kind: 'plain' })
+    segs.push({ text: m[0], kind: 'match' })
+    if (replacement !== null) {
+      let expanded = replacement
+      if (searchOpts.regex) expanded = expandReplacement(replacement, m[0], m.index, line, m.slice(1), m.groups)
+      if (searchOpts.preserveCase) expanded = adjustCase(m[0], expanded)
+      if (expanded) segs.push({ text: expanded, kind: 'ins' })
+    }
+    last = m.index + m[0].length
+    if (m[0].length === 0) re.lastIndex++
   }
-  return out + escapeHtml(text.slice(last))
+  if (last < line.length) segs.push({ text: line.slice(last), kind: 'plain' })
+  return segs
+}
+
+/** Render segments clipped to [start, end). A match is drawn only when it
+ *  fits the window whole; an insertion is clipped like plain text but dropped
+ *  when its own match was dropped. */
+function renderSegments(segs: Segment[], start: number, end: number, replaceActive: boolean): string {
+  let out = ''
+  let pos = 0
+  let dropIns = false
+  for (const seg of segs) {
+    const segEnd = pos + seg.text.length
+    if (seg.kind === 'ins') {
+      if (!dropIns) {
+        const a = Math.max(pos, start)
+        const b = Math.min(segEnd, end)
+        if (a < b) out += `<mark class="search-ins">${escapeHtml(seg.text.slice(a - pos, b - pos))}</mark>`
+      }
+      dropIns = false
+      pos = segEnd
+      continue
+    }
+    if (seg.kind === 'match') {
+      if (pos >= start && segEnd <= end) {
+        out += replaceActive
+          ? `<mark class="search-del">${escapeHtml(seg.text)}</mark>`
+          : `<mark>${escapeHtml(seg.text)}</mark>`
+        dropIns = false
+      } else {
+        dropIns = true // the match fell outside the window — drop its replacement too
+      }
+      pos = segEnd
+      continue
+    }
+    const a = Math.max(pos, start)
+    const b = Math.min(segEnd, end)
+    if (a < b) out += escapeHtml(seg.text.slice(a - pos, b - pos))
+    pos = segEnd
+  }
+  return out
 }
 
 /** One result line: the line's own text, slid so the match is visible, with a
- *  leading `…` when the start of the line was dropped. */
-function snippetHtml(hit: SearchHit, needle: string, chars: number): string {
+ *  leading `…` when the start of the line was dropped and a trailing `...`
+ *  when the tail was cut. */
+function snippetHtml(hit: SearchHit, re: RegExp, replacement: string | null, chars: number): string {
   const full = hit.text.replace(/\r$/, '')
-  const lowerFull = full.toLowerCase()
   const lead = full.length - full.trimStart().length
-  const want = Math.min(hit.col - snippetLead(chars), Math.max(lead, full.length - chars))
+  /* Reserve three columns for the trailing `...` marker so the marker itself
+     never spills into CSS clipping. */
+  const windowChars = Math.max(8, chars - 3)
+  const want = Math.min(hit.col - snippetLead(windowChars), Math.max(lead, full.length - windowChars))
   let start = Math.max(lead, want)
   /* Snap the cut back to a word boundary so a snippet never opens mid-word.
      With no space to land on, a cut this close to the line start is not worth
@@ -2518,80 +2833,74 @@ function snippetHtml(hit: SearchHit, needle: string, chars: number): string {
     if (back >= lead && start - back <= 24) start = back + 1
     else if (start - lead <= 24) start = lead
   }
-  /* Never end the window inside a match: a half-shown `useStat` reads as a
-     broken highlight, so a partial occurrence at the tail is dropped instead
-     of drawn. The row's own match sits a third of the way in, so it is whole. */
-  let end = start + chars
+  let end = start + windowChars
   /* The row's own match must be on screen. When the window ends inside it,
      slide the window right so the match ends at the right edge (its start
      still shows if the needle is wider than the window). */
-  const firstEnd = hit.col + needle.length
+  const firstEnd = hit.col + hit.matchLen
   if (firstEnd > end) {
-    start = Math.max(lead, Math.min(hit.col, firstEnd - chars))
-    end = start + chars
+    start = Math.max(lead, Math.min(hit.col, firstEnd - windowChars))
+    end = start + windowChars
   }
-  /* Later occurrences that would be cut in half at the tail are dropped, not
-     drawn. Never drop the row's own match (it is the reason the row exists). */
-  const lowerNeedle = needle.toLowerCase()
-  const boundary = lowerFull.indexOf(lowerNeedle, Math.max(start, end - lowerNeedle.length + 1))
-  if (boundary !== -1 && boundary >= firstEnd && boundary < end && boundary - start > 4) end = boundary
-  return (start > lead ? '…' : '') + markMatches(full.slice(start, end), needle)
+  const segs = decorateLine(full, re, replacement)
+  const showLead = start > lead
+  let visibleEnd = end
+  if (showLead && visibleEnd > start) visibleEnd -= 1 // the leading `…` costs a column
+  const truncated = visibleEnd < full.length
+  return (showLead ? '…' : '') + renderSegments(segs, start, visibleEnd, replacement !== null) + (truncated ? '...' : '')
 }
 
 const TWISTY =
   '<span class="twisty"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" ' +
   'stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg></span>'
 
-/** Fit every file label to its row. A path wider than the row is shortened
- *  from the front on a directory boundary — `…/components/App.tsx` — because
- *  the file name is what tells two rows apart; trimming the tail (what CSS
- *  ellipsis alone does) leaves a column of identical prefixes. Measured from
- *  the laid-out element, so it is right for any panel width or font. */
-function fitPathLabels(): void {
-  for (const el of els.searchResults.querySelectorAll<HTMLElement>('.search-file .path')) {
-    const full = el.dataset.path
-    if (!full || el.scrollWidth <= el.clientWidth + 1) continue
-    const parts = full.split('/')
-    for (let drop = 1; drop < parts.length; drop++) {
-      el.textContent = `…/${parts.slice(drop).join('/')}`
-      if (el.scrollWidth <= el.clientWidth + 1) break
-    }
-  }
-}
-
-/* The panel resizes by dragging, and the labels are fitted against its live
-   width, so a drag re-fits them without re-running the search. */
-let fitFrame = 0
-let fittedWidth = -1
-new ResizeObserver(() => {
-  if (els.searchResults.clientWidth === fittedWidth) return
-  fittedWidth = els.searchResults.clientWidth
-  cancelAnimationFrame(fitFrame)
-  fitFrame = requestAnimationFrame(fitPathLabels)
-}).observe(els.searchResults)
+/* Inline icon for the per-file / per-match replace affordances — an arrow
+   into a bracket, the same single-step replace glyph both surfaces use. */
+const REPLACE_ICON =
+  '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M2 5h8M7 2.5 10 5l-3 2.5"/><path d="M2 11h12"/></svg>'
 
 function runSearch(): void {
   const needle = els.searchInput.value.trim()
   els.searchResults.innerHTML = ''
+  const summary = els.searchSummary
+  summary.innerHTML = ''
   if (!needle) return
 
-  const hits = workspace.search(needle)
-  if (!hits.length) {
-    els.searchResults.innerHTML = '<div class="hint">No matches.</div>'
+  const re = searchRegex(needle, searchOpts)
+  if (!re) {
+    summary.innerHTML = '<span class="search-summary-text is-error">Invalid regular expression</span>'
     return
   }
 
-  const chars = snippetChars()
+  const hits = workspace.search(needle, 500, searchOpts)
+  if (!hits.length) {
+    summary.innerHTML = '<span class="search-summary-text">No matches</span>'
+    return
+  }
 
+  const replacement = els.replaceInput.value === '' ? null : els.replaceInput.value
+  const chars = snippetChars(replacement !== null)
   const grouped = new Map<string, SearchHit[]>()
+  let total = 0
   for (const hit of hits) {
+    total += hit.matches
     const list = grouped.get(hit.path) ?? []
     list.push(hit)
     grouped.set(hit.path, list)
   }
+  const firstHit = grouped.values().next().value![0]
+
+  summary.innerHTML =
+    `<span class="search-summary-text">${total} result${total === 1 ? '' : 's'} in ${grouped.size} file${grouped.size === 1 ? '' : 's'}` +
+    `<span class="search-summary-sep"> - </span>` +
+    `<button class="search-open-editor" type="button">Open in editor</button></span>`
+  summary.querySelector('.search-open-editor')?.addEventListener('click', () => revealHit(firstHit))
 
   for (const [path, list] of grouped) {
     const name = path.slice(path.lastIndexOf('/') + 1)
+    const fileMatches = list.reduce((n, h) => n + h.matches, 0)
 
     const group = document.createElement('div')
     group.className = 'search-group'
@@ -2604,8 +2913,9 @@ function runSearch(): void {
     head.innerHTML =
       TWISTY +
       `<span class="ico">${fileIcon(name)}</span>` +
-      `<span class="path" data-path="${escapeHtml(path)}">${escapeHtml(path)}</span>` +
-      `<span class="count">(${list.length})</span>`
+      `<span class="fname">${escapeHtml(name)}</span>` +
+      `<button class="search-file-replace" title="Replace in ${escapeHtml(name)}" aria-label="Replace in file">${REPLACE_ICON}</button>` +
+      `<span class="count">${fileMatches}</span>`
 
     const body = document.createElement('div')
     body.className = 'search-lines'
@@ -2614,13 +2924,20 @@ function runSearch(): void {
       row.className = 'search-match'
       row.title = `${name}:${hit.line}`
       row.innerHTML =
-        `<span class="ln">${hit.line}</span>` +
-        `<span class="snip">${snippetHtml(hit, needle, chars)}</span>`
-      row.addEventListener('click', () => revealHit(hit))
+        `<span class="snip">${snippetHtml(hit, re, replacement, chars)}</span>` +
+        (replacement !== null
+          ? `<button class="search-row-replace" title="Replace" aria-label="Replace match">${REPLACE_ICON}</button>`
+          : '')
+      row.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement).closest('.search-row-replace')
+        if (btn) replaceOne(hit)
+        else revealHit(hit)
+      })
       body.appendChild(row)
     }
 
-    head.addEventListener('click', () => {
+    head.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('.search-file-replace')) { doReplace(path); return }
       const folded = group.classList.toggle('is-collapsed')
       head.setAttribute('aria-expanded', String(!folded))
     })
@@ -2628,15 +2945,61 @@ function runSearch(): void {
     group.append(head, body)
     els.searchResults.appendChild(group)
   }
+}
 
-  fitPathLabels()
+/* Replace, one match / one file / everywhere. Every path funnels through
+   applyAgentEdit — open models get an undoable edit, background files change
+   in memory, nothing hits disk until Ctrl+S. */
+function replaceOne(hit: SearchHit): void {
+  const file = workspace.get(hit.path)
+  if (!file) return
+  const re = searchRegex(els.searchInput.value, searchOpts)
+  if (!re) return
+  const lines = file.content.split('\n')
+  const line = lines[hit.line - 1]
+  re.lastIndex = 0
+  const m = re.exec(line)
+  if (!m) return
+  let expanded = els.replaceInput.value
+  if (searchOpts.regex) expanded = expandReplacement(expanded, m[0], m.index, line, m.slice(1), m.groups)
+  if (searchOpts.preserveCase) expanded = adjustCase(m[0], expanded)
+  lines[hit.line - 1] = line.slice(0, m.index) + expanded + line.slice(m.index + m[0].length)
+  applyAgentEdit(hit.path, lines.join('\n'))
+  runSearch()
+}
+
+function doReplace(scopePath?: string): void {
+  const needle = els.searchInput.value.trim()
+  if (!needle) return
+  const replacement = els.replaceInput.value
+  const touched: string[] = []
+  const { count } = workspace.replaceAll(needle, replacement, searchOpts, scopePath, (path, next) => {
+    applyAgentEdit(path, next)
+    touched.push(path)
+  })
+  if (count === 0) {
+    toast('No matches to replace', 'info', 2000)
+    return
+  }
+  toast(
+    `Replaced ${count} ${count === 1 ? 'match' : 'matches'} in ${touched.length} ${touched.length === 1 ? 'file' : 'files'} (unsaved — Ctrl+S)`,
+    'info',
+    3500,
+  )
+  runSearch()
 }
 
 function revealHit(hit: SearchHit): void {
   openFile(hit.path)
   setTimeout(() => {
     editor.revealLineInCenter(hit.line)
-    editor.setPosition({ lineNumber: hit.line, column: 1 })
+    const col = hit.col + 1
+    editor.setSelection({
+      startLineNumber: hit.line,
+      startColumn: col,
+      endLineNumber: hit.line,
+      endColumn: col + Math.max(hit.matchLen, 1),
+    })
     editor.focus()
   }, 30)
 }
@@ -2654,13 +3017,25 @@ interface QuickItem {
 let quickItems: QuickItem[] = []
 let quickSel = 0
 let quickFiltered: QuickItem[] = []
+/** Dotfiles and dot-folders stay out of quick open until the toggle is on. */
+let quickShowHidden = false
+
+function isHiddenPath(path: string): boolean {
+  return path.split('/').some((seg) => seg.startsWith('.'))
+}
+
+function collectQuickItems(): QuickItem[] {
+  return workspace.paths()
+    .filter((path) => quickShowHidden || !isHiddenPath(path))
+    .map((path) => {
+      const parts = path.split('/')
+      const label = parts.pop()!
+      return { path, label, dir: parts.join('/') }
+    })
+}
 
 function openQuickOpen(): void {
-  quickItems = workspace.paths().map((path) => {
-    const parts = path.split('/')
-    const label = parts.pop()!
-    return { path, label, dir: parts.join('/') }
-  })
+  quickItems = collectQuickItems()
   els.quickOpen.classList.remove('is-hidden')
   els.quickInput.value = ''
   filterQuick('')
@@ -2721,6 +3096,14 @@ function renderQuickList(): void {
   })
 }
 
+els.quickHiddenToggle.addEventListener('click', () => {
+  quickShowHidden = !quickShowHidden
+  els.quickHiddenToggle.setAttribute('aria-pressed', String(quickShowHidden))
+  quickItems = collectQuickItems()
+  filterQuick(els.quickInput.value)
+  els.quickInput.focus()
+})
+
 els.quickInput.addEventListener('input', () => filterQuick(els.quickInput.value))
 els.quickInput.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') {
@@ -2777,106 +3160,95 @@ function chatContext() {
   }
 }
 
-function insertCode(code: string): void {
-  const model = editor.getModel()
-  if (!model) {
-    toast('Open a file before inserting code', 'err')
-    return
-  }
-  const selection = editor.getSelection()
-  const range =
-    selection && !selection.isEmpty()
-      ? selection
-      : new monaco.Range(
-          editor.getPosition()?.lineNumber ?? 1,
-          editor.getPosition()?.column ?? 1,
-          editor.getPosition()?.lineNumber ?? 1,
-          editor.getPosition()?.column ?? 1,
-        )
-  editor.executeEdits('chat', [{ range, text: code, forceMoveMarkers: true }])
-  editor.pushUndoStop()
-  editor.focus()
-  toast(selection && !selection.isEmpty() ? 'Inserted over selection' : 'Inserted at cursor', 'ok')
+/* ── Agent tools ─────────────────────────────────────────────
+   The chat's agent mode reaches the workspace through these. Writes go
+   through the same path as the user's own edits: an open model gets an
+   undoable edit, otherwise the in-memory buffer changes and Ctrl+S saves —
+   nothing skips the disk semantics the rest of the app uses. */
+
+function normAgentPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '').trim()
 }
 
-/**
- * Replace the whole contents of the file the user has open with `code` — this is
- * how the assistant's answer gets written into the active buffer. The edit joins
- * the undo stack (Ctrl+Z restores what was there), and nothing reaches disk
- * until Ctrl+S.
- */
-function applyToActiveFile(code: string): void {
-  if (activePath && isSpecialId(activePath)) {
-    toast('Viewing a preview — switch to the source file to apply changes', 'err')
-    return
+function applyAgentEdit(path: string, next: string): void {
+  const file = workspace.get(path)
+  const model = models.get(path)
+  if (model && !model.isDisposed()) {
+    // Background model or the visible one — either way the edit rides the
+    // model's undo stack. The visible editor's onDidChangeModelContent keeps
+    // the workspace in sync on its own; a background model does not fire the
+    // sync for this path, so set the buffer text directly too.
+    const visible = model === editor.getModel()
+    model.pushEditOperations([], [{ range: model.getFullModelRange(), text: next }], () => null)
+    if (!visible && file) file.content = next
+  } else if (file) {
+    file.content = next
   }
-  const path = activePath
-  const model = editor.getModel()
-  if (!path || !model) {
-    toast('Open a file before applying changes', 'err')
-    return
-  }
-  if (workspace.get(path)?.binary) {
-    toast(`${path} is a binary file`, 'err')
-    return
-  }
-  if (model.getValue().trim() === code.trim()) {
-    toast(`${path} already matches this block`, 'ok')
-    return
-  }
-
-  const wasDirty = workspace.isDirty(path)
-  editor.pushUndoStop()
-  editor.executeEdits('chat-apply', [{ range: model.getFullModelRange(), text: code }])
-  editor.pushUndoStop()
-  editor.setPosition({ lineNumber: 1, column: 1 })
-  editor.revealLine(1)
-  editor.focus()
-  toast(
-    wasDirty
-      ? `Replaced ${path} — it had unsaved edits, Ctrl+Z to undo`
-      : `Replaced ${path} — Ctrl+S to save`,
-    'ok',
-  )
+  workspace.emit()
+  scheduleAutoSave()
 }
 
-const EXT_FOR_LANG: Record<string, string> = {
-  typescript: 'ts',
-  javascript: 'js',
-  jsx: 'jsx',
-  tsx: 'tsx',
-  python: 'py',
-  css: 'css',
-  scss: 'scss',
-  html: 'html',
-  json: 'json',
-  markdown: 'md',
-  shell: 'sh',
-  bash: 'sh',
-  yaml: 'yml',
-  sql: 'sql',
-  rust: 'rs',
-  go: 'go',
-  java: 'java',
-  ruby: 'rb',
-  php: 'php',
-  text: 'txt',
-}
+const agentHost = {
+  listFiles(prefix: string): string {
+    const p = normAgentPath(prefix)
+    const isDistElectron = (path: string) =>
+      path === 'dist-electron' || path.startsWith('dist-electron/') || path.includes('/dist-electron/')
+    const all = workspace.paths().filter((path) =>
+      !p || path === p || path.startsWith(`${p}/`)
+    ).filter((path) => !path.includes('/node_modules/') && !path.startsWith('node_modules/') && !isDistElectron(path))
+    if (!all.length) return p ? `no files under ${p}/` : 'no files in the workspace'
+    const cap = 300
+    const shown = all.slice(0, cap).join('\n')
+    return all.length > cap ? `${shown}\n… and ${all.length - cap} more — narrow with the prefix argument` : shown
+  },
 
-function createFileFromCode(code: string, lang: string): void {
-  const ext = EXT_FOR_LANG[lang.toLowerCase()] ?? 'txt'
-  const cur = activePath ? previewSource(activePath) : null
-  const dir = cur?.includes('/') ? `${cur.slice(0, cur.lastIndexOf('/'))}/` : ''
-  const suggestion = `${dir}snippet.${ext}`
-  const name = window.prompt('New file path', suggestion)
-  if (!name) return
-  try {
-    workspace.create(name.trim(), code)
-    openFile(name.trim())
-    toast(`Created ${name.trim()}`, 'ok')
-  } catch (err) {
-    toast((err as Error).message, 'err')
-  }
+  async readFile(path: string): Promise<AgentToolResult> {
+    const p = normAgentPath(path)
+    const f = workspace.get(p)
+    if (!f) return { ok: false, output: `error: no such file: ${p} — use list_files to see what exists` }
+    if (f.binary) return { ok: false, output: `error: ${p} is a binary file` }
+    if (f.lazy) await workspace.ensureLoaded(p)
+    const text = workspace.get(p)?.content ?? ''
+    return { ok: true, output: text || '(empty file)' }
+  },
+
+  async editFile(path: string, oldString: string, newString: string): Promise<AgentToolResult> {
+    const p = normAgentPath(path)
+    const f = workspace.get(p)
+    if (!f) return { ok: false, output: `error: no such file: ${p}` }
+    if (f.binary) return { ok: false, output: `error: ${p} is binary` }
+    if (f.lazy) await workspace.ensureLoaded(p)
+    const content = f.content
+    const first = content.indexOf(oldString)
+    if (first === -1) {
+      return { ok: false, output: `error: old_string not found in ${p} — read the file and copy the exact text` }
+    }
+    if (content.indexOf(oldString, first + Math.max(oldString.length, 1)) !== -1) {
+      return { ok: false, output: `error: old_string appears more than once in ${p} — include more surrounding context` }
+    }
+    applyAgentEdit(p, content.slice(0, first) + newString + content.slice(first + oldString.length))
+    return { ok: true, output: `edited ${p}` }
+  },
+
+  async writeFile(path: string, content: string): Promise<AgentToolResult> {
+    const p = normAgentPath(path)
+    if (!p || p.includes('..')) return { ok: false, output: 'error: path must stay inside the workspace' }
+    const existing = workspace.get(p)
+    if (existing?.binary) return { ok: false, output: `error: ${p} is binary` }
+    if (existing?.lazy) await workspace.ensureLoaded(p)
+    if (existing) {
+      applyAgentEdit(p, content)
+      return { ok: true, output: `overwrote ${p}` }
+    }
+    workspace.create(p, content)
+    return { ok: true, output: `created ${p}` }
+  },
+
+  async searchFiles(query: string): Promise<AgentToolResult> {
+    const hits = workspace.search(query, 50)
+    if (!hits.length) return { ok: true, output: 'no matches' }
+    return { ok: true, output: hits.map((h) => `${h.path}:${h.line}: ${h.text.trim()}`).join('\n') }
+  },
 }
 
 /** The gear opens the settings page in the editor area, like VS Code. */
@@ -2914,11 +3286,11 @@ function syncSettingsButton(): void {
    row in Settings. Both commit through `setSetting`, so the header, the
    settings row and the outgoing request can never disagree about the model. */
 
-let chatPicker: ModelPicker | null = null
-let settingsModelPicker: ModelPicker | null = null
+let chatPicker: ReturnType<typeof createModelPicker> | null = null
+let settingsModelPicker: ReturnType<typeof createModelPicker> | null = null
 /* Built with the settings surfaces below, but every settings write has to be
    able to reach it — `saveUi` is the single choke point those writes pass. */
-let settingsJson: SettingsJsonView | null = null
+let settingsJson: ReturnType<typeof createSettingsJsonView> | null = null
 let applyingSettingsJson = false
 
 /**
@@ -2933,7 +3305,7 @@ function syncModelSurfaces(): void {
 }
 
 /** The picker talks to the settings store, never to `settings` directly. */
-function modelPickerDeps(): ConstructorParameters<typeof ModelPicker>[1] {
+function modelPickerDeps(): ModelPickerDeps {
   return {
     get: () => settings.model,
     set: (id: string) => {
@@ -2946,27 +3318,46 @@ function modelPickerDeps(): ConstructorParameters<typeof ModelPicker>[1] {
 
 // Chat loads on demand so its module graph stays out of the boot
 // path; every use below guards on `chat` being ready.
-void import('./chat').then(({ ChatPanel }) => {
-  chat = new ChatPanel({
+void import('./chats').then(({ createChatPanel }) => {
+  chat = createChatPanel({
     getContext: chatContext,
     getConfig: () => ({
       model: settings.model,
       reasoning: settings.reasoning,
+      agent: true, // the composer no longer carries an agent toggle; agent mode is always on
+      numCtx: coreNumber('codechat.numCtx', 0),
       maxContextChars: coreNumber('codechat.maxContextChars', 24000),
     }),
-    insertCode,
-    applyToActiveFile,
-    createFileFromCode,
+    runAgentTool: (name: string, argsJson: string) => runAgentTool(agentHost, name, argsJson),
+    fileExists: (p: string) => {
+      const n = wsRef(p)
+      return n !== null && workspace.get(n) !== undefined
+    },
+    openFile: (p: string, line?: number) => {
+      const n = wsRef(p)
+      if (!n) return
+      openFile(n)
+      if (line) {
+        setTimeout(() => {
+          editor.revealLineInCenter(line)
+          editor.setSelection({
+            startLineNumber: line, startColumn: 1,
+            endLineNumber: line, endColumn: 1,
+          })
+          editor.focus()
+        }, 40)
+      }
+    },
+    listPaths: () => workspace.paths(),
     toast,
     openSettings,
   })
   chat.setActiveFile()
-  chat.refreshContextViz()
 })
 
 const modelBtn = document.getElementById('btn-model')
 if (modelBtn) {
-  chatPicker = new ModelPicker(modelBtn, modelPickerDeps())
+  chatPicker = createModelPicker(modelBtn, modelPickerDeps())
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -3192,7 +3583,7 @@ narrow.addEventListener('change', () => {
    the divider is held; it comes off on release and the live map takes over. */
 function freezeMinimap(): () => void {
   const canvas = els.editorHost.querySelector<HTMLCanvasElement>('.minimap canvas')
-  if (!canvas || !canvas.width || !canvas.height || !canvas.parentElement) return () => {}
+  if (!canvas || !canvas.width || !canvas.height || !canvas.parentElement) return () => { }
   const freeze = document.createElement('div')
   freeze.className = 'minimap-freeze'
   freeze.style.backgroundImage = `url(${canvas.toDataURL()})`
@@ -3211,7 +3602,7 @@ function installResizer(
   onStart?: () => void,
 ): void {
   let dragging = false
-  let thaw = (): void => {}
+  let thaw = (): void => { }
   el.addEventListener('pointerdown', (e) => {
     dragging = true
     el.classList.add('is-dragging')
@@ -3238,7 +3629,7 @@ function installResizer(
     }
     onDone()
     thaw()
-    thaw = (): void => {}
+    thaw = (): void => { }
   }
   el.addEventListener('pointerup', endDrag)
   el.addEventListener('pointercancel', endDrag)
@@ -3339,13 +3730,20 @@ function applyDirectory(opened: number, skipped: number, session: Session | null
   gitSerialized = ''
   gitHistory = []
   openTabs = []
+  positionList = []
+  positionIndex = -1
+  lastRecordedKey = null
+  clearTimeout(cursorSettleTimer ?? undefined)
+  cursorSettleTimer = null
+  updateHistoryButtons()
   activePath = null
   editor.setModel(null)
   els.welcome.classList.remove('is-hidden')
+  if (import.meta.env.DEV) renderRecentFolders()
   chat?.setActiveFile()
   renderTabs()
   renderTree()
-  toast(`Opened ${workspace.rootName} — ${opened} files${skipped ? `, ${skipped} skipped` : ''}`, 'ok')
+  toast(`Opened ${workspace.displayName} — ${opened} files${skipped ? `, ${skipped} skipped` : ''}`, 'ok')
 
   const remembered = (session?.tabs ?? []).filter((path) => {
     const file = workspace.get(path)
@@ -3366,7 +3764,7 @@ function applyDirectory(opened: number, skipped: number, session: Session | null
 
 /** Open the picker and show the folder the user chooses. */
 async function openFolder(): Promise<void> {
-  if (!Workspace.canOpenDirectory()) {
+  if (!canOpenDirectory()) {
     pickFilesFallback(true)
     return
   }
@@ -3374,10 +3772,215 @@ async function openFolder(): Promise<void> {
     const { handle, opened, skipped } = await workspace.openDirectory()
     // Remember it before anything else: this is the folder the next load —
     // including a rebuild — will be offered back.
-    await saveLastDirectory(handle)
-    applyDirectory(opened, skipped, loadSession(workspace.rootName))
+    await saveLastWorkspace([handle])
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') return
+    toast((err as Error).message, 'err')
+  }
+}
+
+/** Add a folder to the open workspace — the multi-root flow. */
+async function addFolder(): Promise<void> {
+  try {
+    if (import.meta.env.DEV && (await hostAvailable())) {
+      // Dev mode: the host picker knows the absolute path, so the added root
+      // reopens by path on the next load.
+      await openHostPickerFor(true)
+      return
+    }
+    if (!canOpenDirectory()) {
+      pickFilesFallback(true)
+      return
+    }
+    const { handle, opened, skipped } = await workspace.addDirectory()
+    const realHandles = workspace.roots.filter((r) => !!r.handle).map((r) => r.handle as FileSystemDirectoryHandle)
+    await saveLastWorkspace(realHandles)
+    renderTree()
+    saveSession()
+    toast(`Added ${handle.name} — ${opened} file${opened === 1 ? '' : 's'}`, 'ok')
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return
+    toast((err as Error).message, 'err')
+  }
+}
+
+/** Open a saved `.code-workspace` file and rebuild the workspace from it. */
+async function openWorkspaceFile(): Promise<void> {
+  if (!canOpenDirectory()) {
+    toast('Opening a workspace needs Chrome or Edge', 'err')
+    return
+  }
+  let fileText: string
+  let fallbackName = 'workspace.code-workspace'
+  const picker = (window as any).showOpenFilePicker
+  try {
+    if (typeof picker === 'function') {
+      const handles = await picker.call(window, {
+        types: [{ description: 'Code Workspace', accept: { 'application/json': ['.code-workspace'] } }],
+      })
+      const handle = handles?.[0]
+      if (!handle) return
+      const file = await handle.getFile()
+      fallbackName = handle.name || 'workspace.code-workspace'
+      fileText = await file.text()
+    } else {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = '.code-workspace,application/json'
+      input.addEventListener('change', async () => {
+        if (!input.files?.length) return
+        const file = input.files[0]
+        fallbackName = file.name || 'workspace.code-workspace'
+        fileText = await file.text()
+        await applyWorkspaceFile(fileText, fallbackName)
+      })
+      input.click()
+      return
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return
+    toast((err as Error).message, 'err')
+    return
+  }
+  await applyWorkspaceFile(fileText, fallbackName)
+}
+
+/** Shared parse + resolve + apply used by the file picker and the fallback. */
+async function applyWorkspaceFile(fileText: string, fileName: string): Promise<void> {
+  const { folders, settings, error } = parseWorkspaceFile(fileText)
+  if (error) {
+    toast(`Could not read ${fileName}: ${error}`, 'err')
+    return
+  }
+  if (!folders.length) {
+    toast(`${fileName} lists no folders`, 'err')
+    return
+  }
+  // Replace the workspace, then re-open every folder the file lists.
+  workspace.clearWorkspace()
+  let opened = 0
+  let skipped = 0
+  let added = 0
+  for (const storedPath of folders) {
+    const isAbsolute = storedPath.startsWith('/')
+    try {
+      if (import.meta.env.DEV && isAbsolute && (await hostAvailable())) {
+        const { opened: o, skipped: sk } = await loadHostTree(storedPath, true)
+        opened += o
+        skipped += sk
+        added++
+        continue
+      }
+      if (!canOpenDirectory()) {
+        skipped++
+        continue
+      }
+      const handle = (await (window as any).showDirectoryPicker({ mode: 'readwrite', id: 'codechat' })) as FileSystemDirectoryHandle
+      const { opened: o, skipped: sk } = await workspace.addDirectory(handle)
+      opened += o
+      skipped += sk
+      added++
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        // A cancelled picker means the user changed their mind — stop the
+        // load cleanly, keeping whatever the file listed before the cancel.
+        if (!added) {
+          workspace.clearWorkspace()
+          renderTree()
+        }
+        toast(`Opened ${added} of ${folders.length} folder${folders.length === 1 ? '' : 's'} in ${fileName}`, 'info')
+        return
+      }
+      skipped++
+    }
+  }
+  if (!added) {
+    workspace.clearWorkspace()
+    renderTree()
+    toast(`No folders could be opened from ${fileName}`, 'err')
+    return
+  }
+  // Apply the workspace file's settings on top of the current ones.
+  if (settings) {
+    const parsed = parseSettings(JSON.stringify(settings))
+    if (parsed.error) {
+      toast(`Settings in ${fileName} could not be read — ignored`, 'info')
+    } else {
+      applyingSettingsJson = true
+      try {
+        for (const [id, value] of Object.entries(parsed.values)) {
+          const def = settingById(id)
+          if (def) setSetting(def, value)
+        }
+      } finally {
+        applyingSettingsJson = false
+      }
+      if (parsed.unknown.length) {
+        toast(`${fileName}: ignored unknown settings — ${parsed.unknown.join(', ')}`, 'info')
+      }
+    }
+  }
+  const realHandles = workspace.roots.filter((r) => !!r.handle).map((r) => r.handle as FileSystemDirectoryHandle)
+  await saveLastWorkspace(realHandles)
+  renderTree()
+  renderTabs()
+  saveSession()
+  toast(`Opened ${fileName} — ${added} folder${added === 1 ? '' : 's'}, ${opened} file${opened === 1 ? '' : 's'}`, 'ok')
+  const first = workspace.paths()[0]
+  if (first) openFile(first, true, false)
+  void refreshGit()
+}
+
+/** Write the current workspace to a `.code-workspace` file. */
+async function saveWorkspaceFile(): Promise<void> {
+  if (!workspace.roots.length) {
+    toast('Open a folder first', 'info')
+    return
+  }
+  const folders = workspace.roots.map((r) => ({
+    path: r.hostPath ?? r.name,
+  }))
+  // Only non-default settings — the same delta the settings page shows.
+  const settings: Record<string, unknown> = {}
+  for (const def of JSON_SETTINGS) {
+    if (def.type === 'info') continue
+    if (!isSettingModified(def)) continue
+    const value = getSetting(def)
+    if (value !== undefined && value !== null) settings[def.id] = value
+  }
+  const text = serializeWorkspaceFile(folders, settings)
+
+  const picker = (window as any).showSaveFilePicker
+  try {
+    if (typeof picker === 'function') {
+      const handle = await picker.call(window, {
+        suggestedName: 'workspace.code-workspace',
+        types: [{ description: 'Code Workspace', accept: { 'application/json': ['.code-workspace'] } }],
+        excludeAcceptAllOption: true,
+      })
+      const writable = await handle.createWritable()
+      await writable.write(text)
+      await writable.close()
+      toast(`Saved workspace — ${folders.length} folder${folders.length === 1 ? '' : 's'}`, 'ok')
+      return
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return
+    toast((err as Error).message, 'err')
+    return
+  }
+  // No picker — download the file instead.
+  try {
+    const blob = new Blob([text], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'workspace.code-workspace'
+    a.click()
+    URL.revokeObjectURL(url)
+    toast(`Saved workspace — ${folders.length} folder${folders.length === 1 ? '' : 's'}`, 'ok')
+  } catch (err) {
     toast((err as Error).message, 'err')
   }
 }
@@ -3389,53 +3992,83 @@ async function openFolder(): Promise<void> {
  */
 async function reopenDirectory(handle: FileSystemDirectoryHandle): Promise<void> {
   try {
-    if ((await Workspace.permission(handle)) !== 'granted') {
-      if ((await Workspace.requestPermission(handle)) !== 'granted') {
+    if ((await directoryPermission(handle)) !== 'granted') {
+      if ((await requestDirectoryPermission(handle)) !== 'granted') {
         toast(`${handle.name} — permission was not granted`, 'err')
         return
       }
     }
     const { opened, skipped } = await workspace.openDirectory(handle)
-    await saveLastDirectory(handle)
-    applyDirectory(opened, skipped, loadSession(workspace.rootName))
+    await saveLastWorkspace([handle])
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
   } catch (err) {
     // Renamed, moved or unmounted — do not keep offering a folder that is gone.
-    await clearLastDirectory()
+    await clearLastWorkspace()
     toast(`Could not reopen ${handle.name}: ${(err as Error).message}`, 'err')
   }
 }
 
-async function restoreLastFolder(): Promise<void> {
-  if (!Workspace.canOpenDirectory()) return
-  const handle = await loadLastDirectory()
-  if (!handle) return
-
-  const permission = await Workspace.permission(handle)
-  if (permission === 'denied') {
-    await clearLastDirectory()
-    return
+/** Reopen the remembered folders, prompting per folder for a lapsed grant. */
+async function reopenHandles(handles: FileSystemDirectoryHandle[]): Promise<boolean> {
+  const granted: FileSystemDirectoryHandle[] = []
+  const prompt: FileSystemDirectoryHandle[] = []
+  for (const handle of handles) {
+    const permission = await directoryPermission(handle)
+    if (permission === 'granted') granted.push(handle)
+    else if (permission === 'prompt') prompt.push(handle)
+    // denied: forget it silently — the folder is gone.
   }
-  if (permission === 'prompt') {
-    toast(`Last folder: ${handle.name}`, 'info', 12000, {
+  if (granted.length) {
+    workspace.clearWorkspace()
+    let opened = 0
+    let skipped = 0
+    for (const handle of granted) {
+      try {
+        // The first grant replaces the blank workspace; the rest add on.
+        const result = workspace.roots.length
+          ? await workspace.addDirectory(handle)
+          : await workspace.openDirectory(handle)
+        opened += result.opened
+        skipped += result.skipped
+      } catch {
+        /* one unreadable folder must not lose the rest */
+      }
+    }
+    await saveLastWorkspace(granted)
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
+  }
+  if (prompt.length) {
+    toast(`${workspace.displayName} — permission needs a click`, 'info', 15000, {
       label: 'Reopen',
-      onClick: () => void reopenDirectory(handle),
+      onClick: () => void reopenHandles(prompt),
     })
-    return
+    return true
   }
-  await reopenDirectory(handle)
+  if (!granted.length) {
+    await clearLastWorkspace()
+    return false
+  }
+  return true
 }
 
-/** Reopen the folder this browser last held, asking for permission if it lapsed. */
+async function restoreLastFolder(): Promise<void> {
+  if (!canOpenDirectory()) return
+  const handles = await loadLastWorkspace()
+  if (!handles?.length) return
+  await reopenHandles(handles)
+}
+
+/** Reopen the folders this browser last held, asking for permission if it lapsed. */
 async function reopenLastFolder(): Promise<void> {
   if (import.meta.env.DEV) {
     if (await restoreHostFolder()) return
   }
-  const handle = await loadLastDirectory()
-  if (!handle) {
+  const handles = await loadLastWorkspace()
+  if (!handles?.length) {
     toast('No folder has been opened in this browser yet', 'info')
     return
   }
-  await reopenDirectory(handle)
+  await reopenHandles(handles)
 }
 
 function pickFilesFallback(directory: boolean): void {
@@ -3457,6 +4090,75 @@ function pickFilesFallback(directory: boolean): void {
   input.click()
 }
 
+/** Host path of the open folder, or '' when the workspace is bridgeless. */
+function currentHostFolder(): string {
+  if (!import.meta.env.DEV) return ''
+  const root = workspace.roots.find((r) => !!r.hostPath)
+  return root?.hostPath ?? hostRootOf(workspace.rootHandle) ?? ''
+}
+
+/* Window/tab title: "CodeChat — <folder>" once a folder is open, the plain
+   subtitle otherwise. Host-backed folders show the full host path; picker and
+   fallback folders only carry a name, which is shown instead. */
+function updateWindowTitle(): void {
+  let display = workspace.displayName !== 'untitled' ? workspace.displayName : ''
+  if (import.meta.env.DEV) {
+    display = currentHostFolder() || display
+  }
+  document.title = display ? `CodeChat — ${display}` : 'CodeChat — Browser IDE'
+}
+
+/** Row of recent folders inside the host picker. */
+function renderHostRecents(): void {
+  if (!import.meta.env.DEV) return
+  const wrap = document.getElementById('host-recent')
+  const row = document.getElementById('host-recent-row')
+  if (!wrap || !row) return
+  const current = currentHostFolder().replace(/\/+$/, '')
+  const list = recentHostFolders().filter((p) => p.replace(/\/+$/, '') !== current)
+  if (!list.length) {
+    wrap.classList.add('is-hidden')
+    return
+  }
+  wrap.classList.remove('is-hidden')
+  row.innerHTML = ''
+  for (const path of list) {
+    const btn = document.createElement('button')
+    btn.className = 'recent-btn'
+    btn.type = 'button'
+    btn.title = `Open ${path}`
+    const name = path.split('/').filter(Boolean).pop() || path
+    btn.innerHTML = `${folderIcon(false)}<span class="recent-name">${escapeHtml(name)}</span>`
+    btn.addEventListener('click', () => void openHostFolder(path))
+    row.appendChild(btn)
+  }
+}
+
+/** Row of recent host folders under the welcome screen, dev only. */
+function renderRecentFolders(): void {
+  if (!import.meta.env.DEV) return
+  const wrap = document.getElementById('welcome-recent')
+  const row = document.getElementById('welcome-recent-row')
+  if (!wrap || !row) return
+  const list = recentHostFolders()
+  if (!list.length) {
+    wrap.classList.add('is-hidden')
+    return
+  }
+  wrap.classList.remove('is-hidden')
+  row.innerHTML = ''
+  for (const path of list) {
+    const btn = document.createElement('button')
+    btn.className = 'recent-btn'
+    btn.type = 'button'
+    btn.title = path
+    const name = path.split('/').filter(Boolean).pop() || path
+    btn.innerHTML = `${folderIcon(false)}<span class="recent-name">${escapeHtml(name)}</span>`
+    btn.addEventListener('click', () => void openHostFolder(path))
+    row.appendChild(btn)
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════
    Open Folder on Host (dev-server bridge)
    ══════════════════════════════════════════════════════════════ */
@@ -3464,7 +4166,7 @@ function pickFilesFallback(directory: boolean): void {
 /**
  * The browser's folder picker browses the machine the browser runs on, which is
  * the wrong machine whenever CodeChat is opened from another computer. The dev
- * server therefore exposes its own tree (host-fs-server.ts) and this dialog
+ * server therefore exposes its own tree (host-bridge.ts) and this dialog
  * walks it by path. A static build has no endpoints, so the dialog reports
  * itself unavailable and the picker stays the only route.
  */
@@ -3484,6 +4186,7 @@ async function openHostPicker(startAt?: string): Promise<void> {
     return
   }
   hostEls().open.classList.remove('is-hidden')
+  renderHostRecents()
   hostEls().hint.textContent = `shared root: ${info.root}`
   // Default to ~/Code instead of the bare home root when nothing is remembered.
   await browseHost(startAt || lastHostPath() || joinPath(info.root, 'Code'), info.root)
@@ -3536,8 +4239,17 @@ function renderHostList(): void {
   }
 }
 
+/** True when the host picker's confirm button should ADD instead of REPLACE. */
+let hostPickerAddMode = false
+
+/** Open the host picker for an Add Folder flow — the confirm button adds. */
+async function openHostPickerFor(addMode: boolean): Promise<void> {
+  hostPickerAddMode = addMode
+  await openHostPicker()
+}
+
 /** Read the whole folder in one request and hand it to the workspace. */
-async function loadHostTree(path: string): Promise<{ opened: number; skipped: number }> {
+async function loadHostTree(path: string, addRoot = false): Promise<{ opened: number; skipped: number }> {
   const tree = await hostTree(path)
   const files = tree.files.map((file) => ({
     path: file.path,
@@ -3545,7 +4257,9 @@ async function loadHostTree(path: string): Promise<{ opened: number; skipped: nu
     binary: file.binary,
     handle: hostFileHandle(joinPath(tree.root, file.path)),
   }))
-  const result = workspace.openRealFiles(tree.name, hostDirectoryHandle(tree.root), files, tree.skipped)
+  const result = addRoot
+    ? workspace.addRealFiles(tree.name, tree.root, hostDirectoryHandle(tree.root), files, tree.skipped)
+    : workspace.openRealFiles(tree.name, hostDirectoryHandle(tree.root), files, tree.skipped, tree.root)
   // Every node_modules the walk skipped is listed but not read — thousands of
   // paths each, content on demand.
   for (const dir of tree.skippedDirs ?? []) {
@@ -3553,7 +4267,7 @@ async function loadHostTree(path: string): Promise<{ opened: number; skipped: nu
       const nm = await hostPaths(joinPath(tree.root, dir))
       if (!nm.files.length) continue
       workspace.addLazyFiles(
-        `${dir}/`,
+        `${result.rootName}/${dir}/`,
         nm.files.map((f) => ({
           path: f.path,
           binary: f.binary,
@@ -3565,16 +4279,23 @@ async function loadHostTree(path: string): Promise<{ opened: number; skipped: nu
     }
   }
   rememberHostPath(tree.root)
+  rememberRecentHostFolder(tree.root)
   return result
 }
 
-async function openHostFolder(path?: string): Promise<void> {
+async function openHostFolder(path?: string, addMode = false): Promise<void> {
   const target = path ?? (hostSelected || hostPath)
   if (!target) return
   try {
-    const { opened, skipped } = await loadHostTree(target)
+    const { opened, skipped } = await loadHostTree(target, addMode)
     closeHostPicker()
-    applyDirectory(opened, skipped, loadSession(workspace.rootName))
+    if (addMode) {
+      renderTree()
+      saveSession()
+      toast(`Added ${target.split('/').pop() || target} — ${opened} file${opened === 1 ? '' : 's'}`, 'ok')
+      return
+    }
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
   } catch (err) {
     toast(`Could not open ${target}: ${(err as Error).message}`, 'err')
   }
@@ -3587,7 +4308,7 @@ async function openHostFolder(path?: string): Promise<void> {
 /**
  * Open a file handed over by another app, e.g. a Hermes tool card's "Open in
  * CodeChat" link on a write_file/patch call. The path is absolute, so the
- * bridge resolves the repository that holds it (host-fs-server.ts `open`), the
+ * bridge resolves the repository that holds it (host-bridge.ts `open`), the
  * repo becomes the workspace and the file's tab is revealed.
  *
  * Only the dev server has a filesystem behind it; a static build answers the
@@ -3603,7 +4324,7 @@ async function openLinkedFile(): Promise<boolean> {
   try {
     const target = await hostOpenFile(wanted)
     const { opened, skipped } = await loadHostTree(target.root)
-    applyDirectory(opened, skipped, loadSession(workspace.rootName))
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
     openFile(target.path, true)
     // Land with the file selected and scrolled into view in the explorer.
     els.tree.querySelector('.row.is-active')?.scrollIntoView({ block: 'nearest' })
@@ -3612,6 +4333,23 @@ async function openLinkedFile(): Promise<boolean> {
     return false
   }
   history.replaceState(null, '', location.pathname + location.hash)
+  return true
+}
+
+/**
+ * Restore one window's state after a desktop rebuild/restart. The state comes
+ * from the main process — a snapshot taken before the restart, consumed once by
+ * this renderer. Only host-bridge folders have a path to re-open by; anything
+ * else is left to the normal boot restore.
+ */
+async function applyRelaunchState(state: RelaunchState): Promise<boolean> {
+  if (!state?.hostPath) return false
+  const { opened, skipped } = await loadHostTree(state.hostPath)
+  applyDirectory(opened, skipped, {
+    root: workspace.identity,
+    tabs: (state.tabs ?? []).filter((p): p is string => typeof p === 'string'),
+    active: typeof state.active === 'string' ? state.active : null,
+  })
   return true
 }
 
@@ -3626,7 +4364,7 @@ async function restoreHostFolder(): Promise<boolean> {
   if (!(await hostAvailable())) return false
   try {
     const { opened, skipped } = await loadHostTree(path)
-    applyDirectory(opened, skipped, loadSession(workspace.rootName))
+    applyDirectory(opened, skipped, loadSession(workspace.identity))
     return true
   } catch {
     forgetHostPath()
@@ -3649,20 +4387,33 @@ async function restoreHostFolder(): Promise<boolean> {
  */
 async function readWorkspaceSource(): Promise<RefreshStats | null> {
   if (workspace.isRealDirectory) {
-    const hostRoot = import.meta.env.DEV ? hostRootOf(workspace.rootHandle) : ''
-    if (hostRoot && (await hostAvailable())) {
-      // One request for the whole folder, the same route the folder was opened
+    if (import.meta.env.DEV && (await hostAvailable())) {
+      // One request per folder, the same route the folders were opened
       // through — so a refresh reads the disk exactly as opening it would.
-      const tree = await hostTree(hostRoot)
-      return workspace.applyRefresh(
-        tree.files.map((file) => ({
-          path: file.path,
-          content: file.content,
-          binary: file.binary,
-          handle: hostFileHandle(joinPath(tree.root, file.path)),
-        })),
-        tree.skipped,
-      )
+      const stats: RefreshStats = { opened: 0, added: 0, changed: 0, removed: 0, kept: 0, skipped: 0 }
+      let didHost = false
+      for (const root of workspace.roots) {
+        if (!root.hostPath) continue
+        didHost = true
+        const tree = await hostTree(root.hostPath)
+        const s = workspace.applyRefresh(
+          tree.files.map((file) => ({
+            path: `${root.name}/${file.path}`,
+            content: file.content,
+            binary: file.binary,
+            handle: hostFileHandle(joinPath(tree.root, file.path)),
+          })),
+          tree.skipped,
+          root.name,
+        )
+        stats.opened += s.opened
+        stats.added += s.added
+        stats.changed += s.changed
+        stats.removed += s.removed
+        stats.kept += s.kept
+        stats.skipped += s.skipped
+      }
+      if (didHost) return stats
     }
     const stats = await workspace.refreshDirectory()
     if (!stats) toast('This workspace has no folder behind it to re-read', 'err')
@@ -3700,6 +4451,7 @@ function showRefreshed(stats: RefreshStats): void {
     hidePreviews()
     editor.setModel(null)
     els.welcome.classList.remove('is-hidden')
+    if (import.meta.env.DEV) renderRecentFolders()
   }
 
   // A file with unsaved edits was left alone by the workspace, so its model is
@@ -3736,7 +4488,7 @@ function showRefreshed(stats: RefreshStats): void {
   if (stats.removed) bits.push(`${stats.removed} removed`)
   if (stats.kept) bits.push(`${stats.kept} kept with unsaved edits`)
   toast(
-    bits.length ? `Refreshed ${workspace.rootName} — ${bits.join(', ')}` : 'Already up to date',
+    bits.length ? `Refreshed ${workspace.displayName} — ${bits.join(', ')}` : 'Already up to date',
     bits.length ? 'ok' : 'info',
   )
 }
@@ -3756,7 +4508,7 @@ async function refreshWorkspace(): Promise<void> {
 }
 
 // Wired only when the dev server is behind the page. In a build this whole block
-// is dead, and with it every picker function and the host-fs module.
+// is dead, and with it every picker function and the host/host-fs module.
 if (import.meta.env.DEV) {
   hostEls().path.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -3770,7 +4522,11 @@ if (import.meta.env.DEV) {
   document.getElementById('host-up')?.addEventListener('click', () => {
     if (hostParent) void browseHost(hostParent)
   })
-  document.getElementById('host-confirm')?.addEventListener('click', () => void openHostFolder())
+  document.getElementById('host-confirm')?.addEventListener('click', () => {
+    const addMode = hostPickerAddMode
+    hostPickerAddMode = false
+    void openHostFolder(undefined, addMode)
+  })
   document.getElementById('host-cancel')?.addEventListener('click', closeHostPicker)
   hostEls().open.addEventListener('click', (e) => {
     if (e.target === hostEls().open) closeHostPicker()
@@ -3917,13 +4673,15 @@ const commands: Record<string, () => void> = {
   // Dev only — the menu entry that fires it does not exist in a static build.
   ...(import.meta.env.DEV ? { 'open-host-folder': () => void openHostPicker() } : {}),
   'reopen-folder': () => void reopenLastFolder(),
+  'add-folder': () => void addFolder(),
+  'open-workspace': () => void openWorkspaceFile(),
+  'save-workspace': () => void saveWorkspaceFile(),
   refresh: () => void refreshWorkspace(),
   'new-file': newFile,
   'new-folder': () => void newFolder(),
   save: () => void saveActive(),
   'save-all': () => void saveAll(),
   'quick-open': () => openQuickOpen(),
-  'toggle-chat': () => toggleChatPanel(),
   'toggle-theme': () => toggleTheme(),
   settings: () => openSettings(),
 }
@@ -3953,14 +4711,14 @@ function setFileMenuOpen(open: boolean): void {
 async function refreshFileMenu(): Promise<void> {
   const reopen = document.getElementById('menu-reopen') as HTMLButtonElement | null
   if (reopen) {
-    const handle = await loadLastDirectory()
+    const handles = await loadLastWorkspace()
     // A dev server can also reopen a folder by path; a static build has only the
     // browser's own handle, so this half folds out.
     let hostPath = ''
     if (import.meta.env.DEV) hostPath = lastHostPath()
-    reopen.disabled = !handle && !hostPath
-    reopen.title = handle
-      ? `Reopen ${handle.name}`
+    reopen.disabled = !handles?.length && !hostPath
+    reopen.title = handles?.length
+      ? `Reopen ${handles.map((h) => h.name).join(' + ')}`
       : hostPath
         ? `Reopen ${hostPath}`
         : 'No folder has been opened in this browser yet'
@@ -3980,6 +4738,8 @@ async function refreshFileMenu(): Promise<void> {
     const item = document.querySelector<HTMLButtonElement>(`.menu-item[data-command="${command}"]`)
     if (item) item.disabled = !changed
   }
+  const saveWorkspace = document.querySelector<HTMLButtonElement>('.menu-item[data-command="save-workspace"]')
+  if (saveWorkspace) saveWorkspace.disabled = !workspace.roots.length
 }
 
 fileMenuBtn?.addEventListener('click', (e) => {
@@ -3993,8 +4753,14 @@ fileMenu?.addEventListener('click', (e) => {
 // Anywhere else dismisses it, like every other menu.
 document.addEventListener('click', () => setFileMenuOpen(false))
 
-/** Attach the editor selection to the chat, revealing the panel if needed. */
+/** Attach the current selection — transcript text if any is highlighted in the
+ *  chat, else the editor's — to the next message, revealing the panel. */
 function attachSelectionToChat(): void {
+  if (chat?.attachChatSelection()) {
+    if (isNarrow()) setChatOpen(true)
+    else if (ui.chatCollapsed) setChatCollapsed(false)
+    return
+  }
   if (!chat?.addSelectionToChat()) return
   if (isNarrow()) setChatOpen(true)
   else if (ui.chatCollapsed) setChatCollapsed(false)
@@ -4012,8 +4778,8 @@ window.addEventListener('keydown', (e) => {
     toast('Terminal is only available on the dev server', 'info')
     return
   }
-  const cwd = hostRootOf(workspace.rootHandle)
-  void import('./terminal').then((m) => {
+  const cwd = workspace.roots.find((r) => !!r.hostPath)?.hostPath ?? hostRootOf(workspace.rootHandle)
+  void import('./host/terminal').then((m) => {
     m.wireTerminal()
     return m.toggleTerminal(cwd)
   })
@@ -4057,6 +4823,12 @@ window.addEventListener('keydown', (e) => {
     // will not give it up.
     e.preventDefault()
     void refreshWorkspace()
+    return
+  }
+  if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
+    e.preventDefault()
+    if (import.meta.env.DEV) void openHostPicker()
+    else void openFolder()
     return
   }
   if (mod && e.altKey && e.key.toLowerCase() === 'o') {
@@ -4134,7 +4906,7 @@ window.addEventListener('keydown', (e) => {
 
 /* One accessor layer over three backing stores: the app settings key, the
    workbench UiState, and `settings.core` for the VS Code core settings. The
-   page in settings-ui.ts only ever talks to these. */
+   page in settings/settings-ui.ts only ever talks to these. */
 
 function getSetting(def: SettingDef): unknown {
   switch (def.id) {
@@ -4197,8 +4969,8 @@ function applySetting(def: SettingDef): void {
     case 'codechat.reasoning':
       els.thinkSelect.value = settings.reasoning
       break
-    case 'codechat.maxContextChars':
-      chat?.refreshContextViz()
+    case 'codechat.numCtx':
+      els.ctxSelect.value = String(coreNumber('codechat.numCtx', 0))
       break
     case 'workbench.colorTheme':
     case 'workbench.sideBarWidth':
@@ -4277,7 +5049,7 @@ function applySettingsFromJson(values: Record<string, unknown>): void {
   editor.layout()
 }
 
-settingsJson = new SettingsJsonView({
+settingsJson = createSettingsJsonView({
   get: (def) => getSetting(def),
   apply: applySettingsFromJson,
 })
@@ -4286,7 +5058,7 @@ document.getElementById('btn-open-settings-json')?.addEventListener('click', () 
 document.getElementById('btn-sj-ui')?.addEventListener('click', () => openSettings())
 document.getElementById('btn-sj-close')?.addEventListener('click', () => settingsJson?.close())
 
-const settingsPage = new SettingsPage({
+const settingsPage = createSettingsPage({
   get: getSetting,
   isModified: isSettingModified,
   set: setSetting,
@@ -4306,7 +5078,7 @@ const settingsPage = new SettingsPage({
     // It is a button, not a form field, so the label must not claim it.
     label.removeAttribute('for')
 
-    settingsModelPicker = new ModelPicker(btn, modelPickerDeps())
+    settingsModelPicker = createModelPicker(btn, modelPickerDeps())
     return () => {
       text.textContent = settings.model
       btn.title = settings.model
@@ -4330,6 +5102,17 @@ els.thinkSelect.addEventListener('change', () => {
   toast(settings.reasoning === 'off' ? 'Thinking off' : `Thinking: ${settings.reasoning}`, 'ok')
 })
 
+// The composer's context-window selector and the settings row are two views of
+// one value, same pattern as the thinking selector.
+els.ctxSelect.addEventListener('change', () => {
+  const def = settingById('codechat.numCtx')
+  if (!def) return
+  setSetting(def, els.ctxSelect.value)
+  settingsPage.refresh()
+  const opt = els.ctxSelect.selectedOptions[0]
+  toast(`Context window: ${opt ? opt.textContent : els.ctxSelect.value}`, 'ok')
+})
+
 /* ══════════════════════════════════════════════════════════════
    Boot
    ══════════════════════════════════════════════════════════════ */
@@ -4348,9 +5131,12 @@ workspace.onChange(() => {
 applyUi()
 syncSettingsButton()
 els.thinkSelect.value = settings.reasoning
+els.ctxSelect.value = String(coreNumber('codechat.numCtx', 0))
 renderTree()
 renderTabs()
 setView('explorer')
+
+if (import.meta.env.DEV) renderRecentFolders()
 
 // Ollama is the only backend; say so at boot when it is not reachable.
 void fetch(`${OLLAMA_BASE}/api/tags`).then(
@@ -4366,6 +5152,12 @@ void fetch(`${OLLAMA_BASE}/api/tags`).then(
 // deep link (`?open=…`, from a Hermes tool card) wins over both.
 void (async () => {
   if (import.meta.env.DEV) {
+    // Rebuild/restart: the shell hands each window its own saved state, once.
+    const shell = shellBridge()
+    if (shell?.restoreState) {
+      const state = await shell.restoreState().catch(() => null)
+      if (state && await applyRelaunchState(state).catch(() => false)) return
+    }
     if (await openLinkedFile()) return
     if (await restoreHostFolder()) return
   }
@@ -4374,17 +5166,152 @@ void (async () => {
 
 window.addEventListener('resize', () => editor.layout())
 
-// Expose a tiny handle for manual poking from the console.
-;(window as any).codechat = {
-  workspace,
-  editor,
-  get chat() { return chat },
-  monaco,
-  get settings() {
-    return settings
-  },
-  get theme() {
-    return ui.theme
-  },
-  toggleTheme,
+  // Hand the main process this window's workspace state (one-shot snapshot at
+  // rebuild). Dev/development-shell only — the static build drops it.
+  if (import.meta.env.DEV) {
+    ; (window as any).codechatShellState = () => ({
+      hostPath: currentHostFolder() || null,
+      rootName: workspace.displayName,
+      tabs: openTabs.filter((t) => !isSpecialId(t)),
+      active: activePath && !isSpecialId(activePath) ? activePath : null,
+    })
+  }
+
+  // Expose a tiny handle for manual poking from the console.
+  ; (window as any).codechat = {
+    workspace,
+    editor,
+    get chat() { return chat },
+    monaco,
+    get settings() {
+      return settings
+    },
+    get theme() {
+      return ui.theme
+    },
+    toggleTheme,
+  }
+
+// ── Desktop shell: outdated-build popup ─────────────────────────────
+// Only present inside the Electron shell (preload exposes window.codechatShell).
+// The static/dev builds never see this.
+interface RelaunchState {
+  hostPath: string | null
+  tabs?: string[]
+  active?: string | null
 }
+
+type ShellBridge = {
+  status(): Promise<{ outdated: boolean; builtAt: number | null }>
+  rebuild(): Promise<{ ok: boolean; error?: string }>
+  relaunch(): Promise<{ ok: boolean }>
+  restoreState?(): Promise<RelaunchState | null>
+  minimize?(): void
+  toggleMaximize?(): void
+  close?(): void
+}
+
+function shellBridge(): ShellBridge | null {
+  return (window as any).codechatShell ?? null
+}
+
+function dirtyBuffers(): string[] {
+  const out: string[] = []
+  for (const file of workspace.files.values()) {
+    if (!file.binary && workspace.isDirty(file.path)) out.push(file.path)
+  }
+  return out
+}
+
+async function confirmDiscardIfDirty(): Promise<boolean> {
+  const dirty = dirtyBuffers()
+  if (dirty.length === 0) return true
+  return showConfirm(
+    'Unsaved changes',
+    `${dirty.length} unsaved ${dirty.length === 1 ? 'file' : 'files'}: ${dirty.slice(0, 3).join(', ')}${dirty.length > 3 ? ', …' : ''}`,
+    'Restarting drops in-memory edits. Save first, or continue anyway.',
+    'Restart Anyway',
+  )
+}
+
+function showOutdatedPopup(): void {
+  const shell = shellBridge()
+  if (!shell) return
+  const overlay = document.createElement('div')
+  overlay.className = 'overlay'
+  overlay.innerHTML =
+    '<div class="palette confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="outdated-title">' +
+    '<div class="confirm-head" id="outdated-title">CodeChat is outdated</div>' +
+    '<div class="confirm-body">' +
+    '<p class="confirm-note">The desktop app is running an older build than the source in this repo. Rebuild to pick up the latest changes, then it restarts with your files open.</p>' +
+    '<p class="confirm-note outdated-error" hidden></p>' +
+    '</div>' +
+    '<div class="confirm-foot">' +
+    '<button class="mini-btn" type="button" data-act="later">Later</button>' +
+    '<button class="mini-btn" type="button" data-act="relaunch">Restart</button>' +
+    '<button class="mini-btn is-danger" type="button" data-act="rebuild">Rebuild &amp; Restart</button>' +
+    '</div>' +
+    '</div>'
+  const errEl = overlay.querySelector<HTMLElement>('.outdated-error')!
+  const buttons = [...overlay.querySelectorAll<HTMLButtonElement>('[data-act]')]
+  const setBusy = (busy: boolean, note?: string): void => {
+    for (const b of buttons) b.disabled = busy
+    if (note !== undefined) { errEl.textContent = note; errEl.hidden = false }
+  }
+  const close = (): void => overlay.remove()
+  overlay.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-act]')
+    if (btn) {
+      const act = btn.dataset.act
+      if (act === 'later') return close()
+      if (act === 'relaunch' || act === 'rebuild') {
+        void (async () => {
+          if (!(await confirmDiscardIfDirty())) return
+          if (act === 'relaunch') { void shell.relaunch(); return }
+          setBusy(true, 'Rebuilding… this can take a minute.')
+          const result = await shell.rebuild()
+          if (!result.ok) setBusy(false, `Build failed: ${(result.error ?? '').split('\n').slice(-6).join(' ')}`)
+          // On success the main process relaunches the app; nothing else to do.
+        })()
+        return
+      }
+    } else if (e.target === overlay) close()
+  })
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    close()
+  })
+  document.body.appendChild(overlay)
+  overlay.querySelector<HTMLButtonElement>('[data-act="rebuild"]')?.focus()
+}
+
+// Frameless window: reveal the in-titlebar minimize/close controls and wire
+// them to the shell. Double-clicking the title bar toggles maximize.
+void (() => {
+  const shell = shellBridge()
+  if (!shell?.minimize || !shell.close) return
+  const controls = document.getElementById('win-controls')
+  if (!controls) return
+  controls.hidden = false
+  document.getElementById('btn-win-min')?.addEventListener('click', () => shell.minimize?.())
+  document.getElementById('btn-win-close')?.addEventListener('click', () => {
+    // Same guard the shell uses elsewhere: confirm before dropping unsaved buffers.
+    void (async () => { if (await confirmDiscardIfDirty()) shell.close?.() })()
+  })
+  const bar = document.querySelector<HTMLElement>('.titlebar')
+  bar?.addEventListener('dblclick', (e) => {
+    if ((e.target as HTMLElement).closest('button, input, a, .menu-pop')) return
+    shell.toggleMaximize?.()
+  })
+})()
+
+void (async () => {
+  const shell = shellBridge()
+  if (!shell) return
+  try {
+    const status = await shell.status()
+    if (status?.outdated) showOutdatedPopup()
+  } catch { /* shell IPC unavailable — never block boot */ }
+})()
