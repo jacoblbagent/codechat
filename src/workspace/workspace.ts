@@ -726,6 +726,96 @@ export function createWorkspace() {
     return where
   }
 
+  /**
+   * Rename a file or folder in place. The new name is a single segment — the
+   * entry stays in its parent folder. Disk first (when a handle exists), then
+   * the in-memory map is re-keyed: a folder rename moves every path beneath
+   * it, including dirty buffers, open-preview sources and the expanded set.
+   * Handles survive the move (FileSystemHandle.move keeps them valid), so
+   * open models keep saving to the right place.
+   *
+   * Returns the new path.
+   */
+  async function rename(path: string, newName: string): Promise<string> {
+    const name = newName.trim()
+    if (!name) throw new Error('A name is required.')
+    if (name === '.' || name === '..' || /[/\\]/.test(name)) {
+      throw new Error('Enter a plain name, not a path.')
+    }
+    const cut = path.lastIndexOf('/')
+    if (cut < 0) throw new Error('Root folders cannot be renamed.')
+    const parent = path.slice(0, cut)
+    const oldName = path.slice(cut + 1)
+    if (name === oldName) return path
+    const newPath = `${parent}/${name}`
+    const prefix = `${path}/`
+    const newPrefix = `${newPath}/`
+
+    // Refuse collisions before touching disk — fs.rename would silently
+    // overwrite files on POSIX.
+    if (files.has(newPath) || emptyDirs.has(newPath)) {
+      throw new Error(`${newPath} already exists.`)
+    }
+    for (const key of files.keys()) {
+      if (key.startsWith(newPrefix)) throw new Error(`${newPath} already exists.`)
+    }
+    for (const key of emptyDirs) {
+      if (key.startsWith(newPrefix)) throw new Error(`${newPath} already exists.`)
+    }
+
+    const located = rootFor(path)
+    const isFile = files.has(path)
+    if (located?.root.handle) {
+      try {
+        let dir: any = located.root.handle
+        const parentRel = parent.slice(located.root.name.length + 1)
+        if (parentRel) {
+          for (const part of parentRel.split('/')) dir = await dir.getDirectoryHandle(part)
+        }
+        const child: any = isFile
+          ? await dir.getFileHandle(oldName)
+          : await dir.getDirectoryHandle(oldName)
+        if (typeof child.move !== 'function') {
+          throw new Error('This browser cannot rename entries in place')
+        }
+        await child.move(name)
+      } catch (err) {
+        throw new Error(`Could not rename ${path}: ${(err as Error).message}`)
+      }
+    }
+
+    // Re-key everything beneath the old path.
+    const remap = (p: string): string =>
+      p === path ? newPath : p.startsWith(prefix) ? newPrefix + p.slice(prefix.length) : p
+    const moved = new Map<string, WsFile>()
+    for (const [key, f] of files) {
+      const next = remap(key)
+      if (next !== key) {
+        f.path = next
+        f.name = next.split('/').pop()!
+      }
+      moved.set(next, f)
+    }
+    files.clear()
+    for (const [key, f] of moved) files.set(key, f)
+    for (const key of [...emptyDirs]) {
+      const next = remap(key)
+      if (next !== key) {
+        emptyDirs.delete(key)
+        emptyDirs.add(next)
+      }
+    }
+    for (const key of [...expanded]) {
+      const next = remap(key)
+      if (next !== key) {
+        expanded.delete(key)
+        expanded.add(next)
+      }
+    }
+    emit()
+    return newPath
+  }
+
   function create(path: string, content = ''): void {
     // Seed the path with the primary root when it has no root segment of its own.
     let target = path.replace(/^\/+/, '').trim()
@@ -1013,6 +1103,7 @@ export function createWorkspace() {
     save,
     rootFor,
     delete: deleteFile,
+    rename,
     create,
     createFolder,
     toggleDir,

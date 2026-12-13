@@ -170,12 +170,24 @@ interface HostFileHandleLike {
   name: string
   getFile(): Promise<File>
   createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>
+  /** Rename within the same folder; the handle keeps working afterwards. */
+  move(newName: string): Promise<void>
 }
 
-function createHostFileHandle(path: string): HostFileHandleLike {
+function createHostFileHandle(initialPath: string): HostFileHandleLike {
+  // `path` is reassigned by move(); every closure reads the live binding so
+  // getFile/createWritable keep targeting the renamed file.
+  let path = initialPath
+  const parentOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf('/')))
+  const toSibling = (newName: string): string => {
+    const parent = parentOf(path)
+    return parent ? `${parent}/${newName}` : newName
+  }
   return {
     kind: 'file',
-    path,
+    get path() {
+      return path
+    },
     isHostHandle: true,
     get name(): string {
       return path.split('/').pop() || path
@@ -206,6 +218,13 @@ function createHostFileHandle(path: string): HostFileHandleLike {
         },
       }
     },
+
+    /** Rename inside the same folder; closures pick up the new path. */
+    async move(newName: string): Promise<void> {
+      const to = toSibling(newName)
+      await post('rename', { from: path, to })
+      path = to
+    },
   }
 }
 
@@ -218,12 +237,22 @@ interface HostDirectoryHandleLike {
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<HostDirectoryHandleLike>
   getFileHandle(name: string): Promise<HostFileHandleLike>
   removeEntry(name: string): Promise<void>
+  /** Rename within the same folder; the handle keeps working afterwards. */
+  move(newName: string): Promise<void>
 }
 
-function createHostDirectoryHandle(path: string): HostDirectoryHandleLike {
+function createHostDirectoryHandle(initialPath: string): HostDirectoryHandleLike {
+  // `path` is reassigned by move(); every closure reads the live binding.
+  let path = initialPath
+  const toSibling = (newName: string): string => {
+    const cut = path.lastIndexOf('/')
+    return cut < 0 ? newName : `${path.slice(0, cut)}/${newName}`
+  }
   return {
     kind: 'directory',
-    path,
+    get path() {
+      return path
+    },
     isHostHandle: true,
     get name(): string {
       return path.split('/').pop() || path
@@ -248,6 +277,13 @@ function createHostDirectoryHandle(path: string): HostDirectoryHandleLike {
     // never asks it to remove one.
     async removeEntry(name: string): Promise<void> {
       await post('delete', { path: joinPath(path, name) })
+    },
+
+    /** Rename inside the same folder; closures pick up the new path. */
+    async move(newName: string): Promise<void> {
+      const to = toSibling(newName)
+      await post('rename', { from: path, to })
+      path = to
     },
   }
 }

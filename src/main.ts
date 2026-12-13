@@ -2139,6 +2139,58 @@ function copyToClipboard(text: string, message: string): void {
   void copyText(text).then((ok) => toast(ok ? message : 'Clipboard unavailable', ok ? 'ok' : 'err'))
 }
 
+/**
+ * Remap every id that pointed at `from` (a file, or a folder prefix) onto
+ * `to`: open tabs, the active tab, Monaco models, markdown/HTML preview ids
+ * and diff ids. Ids are rebuilt the same way they were created.
+ */
+function remapPathEverywhere(from: string, to: string): void {
+  const remapOne = (p: string): string =>
+    p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p
+  const remapId = (id: string): string => {
+    if (isPreviewId(id)) {
+      const src = previewSource(id)
+      const next = remapOne(src)
+      return next === src ? id : id.slice(0, id.length - src.length) + next
+    }
+    if (isDiffId(id)) {
+      const { staged, path } = diffTabInfo(id)
+      const next = remapOne(path)
+      return next === path ? id : `${DIFF_PREFIX}${staged ? 's' : 'u'}:${next}`
+    }
+    return remapOne(id)
+  }
+  openTabs = openTabs.map(remapId)
+  if (activePath) activePath = remapId(activePath)
+  for (const [key, model] of [...models]) {
+    const next = remapOne(key)
+    if (next === key) continue
+    models.delete(key)
+    models.set(next, model)
+  }
+  // Force previews to re-render from the renamed source.
+  previewRenderedFor = null
+  previewRenderedContent = null
+}
+
+/** Rename a file or folder via prompt, then re-key everything that referenced it. */
+function renameFromMenu(path: string): void {
+  const oldName = path.split('/').pop() ?? path
+  const input = window.prompt('Rename to', oldName)
+  if (input == null) return
+  void workspace.rename(path, input).then(
+    (newPath) => {
+      if (newPath !== path) remapPathEverywhere(path, newPath)
+      renderTabs()
+      renderTree()
+      renderScm()
+      chat?.setActiveFile()
+      if (newPath !== path) toast(`Renamed to ${newPath.split('/').pop()}`, 'ok')
+    },
+    (err: Error) => toast(err.message, 'err'),
+  )
+}
+
 /** Close every tab but one — the menu's tab, or all of them when null. */
 function closeTabsExcept(keep: string | null): void {
   for (const path of [...openTabs]) if (path !== keep) closeTab(path)
@@ -2197,6 +2249,11 @@ function tabMenuEntries(path: string): MenuEntry[] {
       ]
       : []),
     { sep: true },
+    {
+      label: 'Rename…',
+      title: 'Rename this file',
+      run: () => renameFromMenu(path),
+    },
     {
       label: 'Copy Path',
       title: absolute,
@@ -2435,6 +2492,7 @@ function treeMenuEntries(node: { path: string; kind: 'dir' | 'file' }): MenuEntr
       },
       { label: 'Collapse All', run: () => workspace.collapseAll() },
       { sep: true },
+      { label: 'Rename…', title: 'Rename this folder', run: () => renameFromMenu(node.path) },
       { label: 'Copy Path', title: absolute, run: () => copyToClipboard(absolute, `Copied ${absolute}`) },
       { label: 'Copy Relative Path', title: node.path, run: () => copyToClipboard(node.path, `Copied ${node.path}`) },
     ]
@@ -2444,6 +2502,7 @@ function treeMenuEntries(node: { path: string; kind: 'dir' | 'file' }): MenuEntr
     { label: 'Open', run: () => openFile(node.path) },
     { label: 'Close', shortcut: 'Ctrl+W', disabled: !isOpen, run: () => closeTab(node.path) },
     { label: 'Save', shortcut: 'Ctrl+S', disabled: !workspace.isDirty(node.path), run: () => saveFromMenu(node.path) },
+    { label: 'Rename…', title: 'Rename this file', run: () => renameFromMenu(node.path) },
     { sep: true },
     { label: 'Copy Path', title: absolute, run: () => copyToClipboard(absolute, `Copied ${absolute}`) },
     { label: 'Copy Relative Path', title: node.path, run: () => copyToClipboard(node.path, `Copied ${node.path}`) },

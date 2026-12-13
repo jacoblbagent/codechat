@@ -500,6 +500,32 @@ export async function handleHostRequest(
       return true
     }
 
+    /**
+     * Rename a file or folder in place (same parent directory). Used by the
+     * explorer's Rename action through the host handles' move(). Refuses to
+     * overwrite an existing entry and refuses to move the root.
+     */
+    case 'rename': {
+      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(req)
+      const from = confineToRoot(root, String(body.from ?? ''))
+      const to = confineToRoot(root, String(body.to ?? ''))
+      if (from === root || to === root) throw Object.assign(new Error('Refusing to rename the root'), { status: 400 })
+      if (path.dirname(from) !== path.dirname(to)) {
+        throw Object.assign(new Error('Rename must stay in the same folder'), { status: 400 })
+      }
+      // No overwrite — fail before touching anything.
+      try {
+        await fsp.lstat(to)
+        throw Object.assign(new Error('An entry with that name already exists'), { status: 409 })
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
+      await fsp.rename(from, to)
+      sendJson(res, 200, { from, to })
+      return true
+    }
+
     // Shared chat-session store (Electron and the tailnet browser are
     // different origins with separate localStorage; this file is the bridge).
     case 'sessions': {
