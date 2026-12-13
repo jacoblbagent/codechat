@@ -16,20 +16,30 @@
 export function copyText(text: string): Promise<boolean> {
   const legacy = (): boolean => {
     const area = document.createElement('textarea')
+
     area.value = text
+
     area.setAttribute('readonly', '')
+
     // Off-screen but still rendered and selectable — display:none cannot hold a selection.
     area.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+
     document.body.appendChild(area)
+
     area.select()
+
     area.setSelectionRange(0, area.value.length)
+
     let ok = false
+
     try {
       ok = document.execCommand('copy')
     } catch {
       ok = false
     }
+
     area.remove()
+
     return ok
   }
 
