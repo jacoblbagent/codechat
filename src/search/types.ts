@@ -1,0 +1,20 @@
+import type { monaco } from '../monaco/monaco'
+import type { createWorkspace } from '../workspace/workspace'
+
+export type Workspace = ReturnType<typeof createWorkspace>
+
+export interface SearchElements {
+  searchInput: HTMLInputElement
+  searchResults: HTMLElement
+  searchBox: HTMLElement
+  searchSummary: HTMLElement
+  replaceInput: HTMLInputElement
+}
+
+export interface SearchDeps {
+  elements: SearchElements
+  workspace: Workspace
+  editor: monaco.editor.IStandaloneCodeEditor
+  applyAgentEdit: (path: string, next: string) => void
+  escapeHtml: (rawText: string) => string
+}
