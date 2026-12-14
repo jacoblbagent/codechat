@@ -366,6 +366,8 @@ ipcMain.on('shell:toggle-maximize', (event) => {
 })
 ipcMain.on('shell:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close() })
 
+ipcMain.on('shell:new-window', () => { if (app.isReady()) createWindow() })
+
 app.on('window-all-closed', () => { app.quit() })
 }
 

@@ -1,11 +1,3 @@
-/**
- * A searchable model picker, used in two places: the chat panel's composer row
- * and the `codechat.model` row in Settings. One component, so the two can never
- * disagree about what is selectable.
- *
- * It is a popover rather than a `<select>` because the catalogue is a
- * scrollable list with a search box bolted on, which is what this is.
- */
 
 import {
   cachedModels,
@@ -17,25 +9,12 @@ import {
   rememberModel,
   searchModels,
   shortModelName,
-  type OllamaModel,
 } from './models'
-
-export interface ModelPickerDeps {
-  /** The id in force right now. */
-  get: () => string
-  /** Commit a new id. */
-  set: (id: string) => void
-  /** Fired after `set`, so sibling surfaces can re-sync. */
-  onChange?: () => void
-  /** Fired after `set` so the caller can toast / refresh its own label. */
-  toasts?: (message: string) => void
-}
-
-/** Rendering 465 rows to show the 8 that fit is wasted work. */
-const RENDER_CAP = 150
+import { RENDER_CAP } from './constants'
+import type { ModelPickerDeps, OllamaModel } from './types'
 
 export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
-  const pop = document.createElement('div')
+  const popover = document.createElement('div')
   const search: HTMLInputElement = document.createElement('input')
   const list = document.createElement('div')
   const foot = document.createElement('div')
@@ -46,9 +25,9 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
   let open = false
   let query = ''
 
-    pop.className = 'mp-pop is-hidden'
-    pop.setAttribute('role', 'dialog')
-    pop.setAttribute('aria-label', 'Select a model')
+    popover.className = 'mp-pop is-hidden'
+    popover.setAttribute('role', 'dialog')
+    popover.setAttribute('aria-label', 'Select a model')
 
     const head = document.createElement('div')
     head.className = 'mp-head'
@@ -71,24 +50,21 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
 
     foot.className = 'mp-foot'
 
-    pop.append(head, list, foot)
-    document.body.appendChild(pop)
+    popover.append(head, list, foot)
+    document.body.appendChild(popover)
 
     anchor.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
       toggle()
     })
-    // The trigger is a toggle, so it reports its own state.
     anchor.setAttribute('aria-haspopup', 'dialog')
     anchor.setAttribute('aria-expanded', 'false')
 
-    // A click anywhere else closes. Registered on the document so it also
-    // catches clicks on surfaces behind the popover.
     document.addEventListener('click', (e) => {
       if (!open) return
       const t = e.target as Node
-      if (pop.contains(t) || anchor.contains(t)) return
+      if (popover.contains(t) || anchor.contains(t)) return
       close()
     })
     document.addEventListener('keydown', (e) => {
@@ -101,7 +77,6 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     window.addEventListener('resize', () => open && position())
     document.getElementById('chat-scroll')?.addEventListener('scroll', () => open && position())
 
-  /** Re-read the committed value, e.g. after the settings page changed it. */
   function sync(): void {
     if (open) renderList()
   }
@@ -113,11 +88,9 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
 
   function show(): void {
     open = true
-    // Always open on the full list: a filter left over from last time would
-    // silently hide the pinned current model.
     query = ''
     search.value = ''
-    pop.classList.remove('is-hidden')
+    popover.classList.remove('is-hidden')
     anchor.setAttribute('aria-expanded', 'true')
     position()
     search.focus()
@@ -127,7 +100,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
 
   function close(): void {
     open = false
-    pop.classList.add('is-hidden')
+    popover.classList.add('is-hidden')
     anchor.setAttribute('aria-expanded', 'false')
   }
 
@@ -153,71 +126,70 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
   }
 
   function position(): void {
-    const r = anchor.getBoundingClientRect()
+    const rect = anchor.getBoundingClientRect()
     const width = Math.min(420, Math.max(280, window.innerWidth - 24))
-    pop.style.width = `${width}px`
+    popover.style.width = `${width}px`
 
-    // Prefer below the trigger; flip above when there is no room.
-    const spaceBelow = window.innerHeight - r.bottom - 12
-    const spaceAbove = r.top - 12
+    const spaceBelow = window.innerHeight - rect.bottom - 12
+    const spaceAbove = rect.top - 12
     const height = Math.min(360, Math.max(spaceBelow, 200))
     if (spaceBelow < 220 && spaceAbove > spaceBelow) {
-      pop.style.top = 'auto'
-      pop.style.bottom = `${window.innerHeight - r.top + 6}px`
-      pop.style.maxHeight = `${Math.min(360, spaceAbove)}px`
+      popover.style.top = 'auto'
+      popover.style.bottom = `${window.innerHeight - rect.top + 6}px`
+      popover.style.maxHeight = `${Math.min(360, spaceAbove)}px`
     } else {
-      pop.style.bottom = 'auto'
-      pop.style.top = `${r.bottom + 6}px`
-      pop.style.maxHeight = `${height}px`
+      popover.style.bottom = 'auto'
+      popover.style.top = `${rect.bottom + 6}px`
+      popover.style.maxHeight = `${height}px`
     }
 
-    const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8)
-    pop.style.left = `${left}px`
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
+    popover.style.left = `${left}px`
   }
 
   function onKey(e: KeyboardEvent): void {
     const rows = [...list.querySelectorAll<HTMLElement>('.mp-row')]
     if (!rows.length) return
     const active = list.querySelector<HTMLElement>('.mp-row.is-active')
-    let i = active ? rows.indexOf(active) : -1
+    let activeIndex = active ? rows.indexOf(active) : -1
 
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      i = Math.min(rows.length - 1, i + 1)
+      activeIndex = Math.min(rows.length - 1, activeIndex + 1)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      i = Math.max(0, i - 1)
+      activeIndex = Math.max(0, activeIndex - 1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
       const pick = active ?? rows[0]
-      const id = pick?.dataset.modelId
-      if (id) commit(id, pick!.dataset.custom === '1')
+      const modelId = pick?.dataset.modelId
+      if (modelId) commit(modelId, pick!.dataset.custom === '1')
       return
     } else if (e.key === 'Home') {
-      i = 0
+      activeIndex = 0
     } else if (e.key === 'End') {
-      i = rows.length - 1
+      activeIndex = rows.length - 1
     } else {
       return
     }
 
-    rows.forEach((r) => r.classList.remove('is-active'))
-    const next = rows[i]
+    rows.forEach((rowEl) => rowEl.classList.remove('is-active'))
+    const next = rows[activeIndex]
     if (!next) return
     next.classList.add('is-active')
     next.setAttribute('aria-selected', 'true')
     next.scrollIntoView({ block: 'nearest' })
   }
 
-  function commit(id: string, custom = false): void {
-    if (!custom && id === deps.get()) {
+  function commit(modelId: string, custom = false): void {
+    if (!custom && modelId === deps.get()) {
       close()
       return
     }
-    deps.set(id)
-    rememberModel(id)
+    deps.set(modelId)
+    rememberModel(modelId)
     close()
-    deps.toasts?.(custom ? `Model set to ${id}` : `Model: ${shortModelName(id)}`)
+    deps.toasts?.(custom ? `Model set to ${modelId}` : `Model: ${shortModelName(modelId)}`)
     deps.onChange?.()
   }
 
@@ -231,8 +203,8 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       return
     }
 
-    const all = models
-    if (!all) {
+    const allModels = models
+    if (!allModels) {
       const note = document.createElement('div')
       note.className = 'mp-note'
       note.textContent = error || 'No models loaded yet.'
@@ -242,7 +214,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       return
     }
 
-    const matches = searchModels(all, { query: query })
+    const matches = searchModels(allModels, { query: query })
 
     if (!matches.length && !customCandidate()) {
       const note = document.createElement('div')
@@ -254,34 +226,29 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     }
 
     const current = deps.get()
-    // The catalogue is newest-first, so the model in force can be 300 rows
-    // down. Pin it — a picker that will not show you what is selected is
-    // asking you to trust it.
-    const pinned = query ? undefined : all.find((m) => m.id === current)
+    const pinned = query ? undefined : allModels.find((model) => model.id === current)
     const recents = query
       ? []
       : recentModels()
-          .map((id) => all.find((m) => m.id === id))
-          .filter((m): m is OllamaModel => !!m && m.id !== current)
+          .map((modelId) => allModels.find((model) => model.id === modelId))
+          .filter((model): model is OllamaModel => !!model && model.id !== current)
 
-    // A free-text id the catalogue does not contain is still selectable —
-    // a model may have just been pulled and the cache is a few minutes old.
     const custom = customCandidate()
     if (custom) list.appendChild(rowFor({ model: custom, custom: true }))
 
     let rendered = 0
     const shown = new Set<string>()
-    const push = (m: OllamaModel): void => {
+    const push = (model: OllamaModel): void => {
       if (rendered >= RENDER_CAP) return
-      list.appendChild(rowFor({ model: m, current }))
-      shown.add(m.id)
+      list.appendChild(rowFor({ model: model, current }))
+      shown.add(model.id)
       rendered += 1
     }
     const group = (label: string): void => {
-      const h = document.createElement('div')
-      h.className = 'mp-group'
-      h.textContent = label
-      list.appendChild(h)
+      const groupEl = document.createElement('div')
+      groupEl.className = 'mp-group'
+      groupEl.textContent = label
+      list.appendChild(groupEl)
     }
 
     if (pinned) {
@@ -290,11 +257,11 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     }
     if (recents.length) {
       group('Recent')
-      for (const m of recents) push(m)
+      for (const model of recents) push(model)
     }
-    for (const m of matches) {
-      if (shown.has(m.id)) continue
-      push(m)
+    for (const model of matches) {
+      if (shown.has(model.id)) continue
+      push(model)
     }
 
     renderFoot(matches.length, rendered)
@@ -304,41 +271,38 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     const custom = customCandidate()
     if (custom) list.appendChild(rowFor({ model: custom, custom: true }))
     const current = deps.get()
-    for (const m of models ?? FALLBACK_MODELS) {
-      list.appendChild(rowFor({ model: m, current }))
+    for (const model of models ?? FALLBACK_MODELS) {
+      list.appendChild(rowFor({ model: model, current }))
     }
   }
 
-  /** The typed text, when it looks like a model id we do not have. */
   function customCandidate(): OllamaModel | null {
-    const q = query.trim()
-    if (!q || /\s/.test(q)) return null
+    const trimmedQuery = query.trim()
+    if (!trimmedQuery || /\s/.test(trimmedQuery)) return null
     const known =
-      models?.some((m) => m.id === q) ?? FALLBACK_MODELS.some((m) => m.id === q)
-    // Shaped like a real entry so the row renderer needs no special case
-    // beyond the `custom` flag; the context is simply unknown.
-    return known ? null : { id: q, name: q, context: 0, size: 0, created: 0, parameterSize: '', quantization: '' }
+      models?.some((model) => model.id === trimmedQuery) ?? FALLBACK_MODELS.some((model) => model.id === trimmedQuery)
+    return known ? null : { id: trimmedQuery, name: trimmedQuery, context: 0, size: 0, created: 0, parameterSize: '', quantization: '' }
   }
 
   function renderFoot(total: number, rendered = total): void {
     if (error) {
       foot.replaceChildren()
-      const msg = document.createElement('span')
-      msg.className = 'mp-foot-msg'
-      msg.textContent = `${error} —`
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'mp-retry'
-      btn.textContent = 'Retry'
-      btn.addEventListener('click', () => retry())
-      foot.append(msg, btn)
+      const messageEl = document.createElement('span')
+      messageEl.className = 'mp-foot-msg'
+      messageEl.textContent = `${error} —`
+      const retryButton = document.createElement('button')
+      retryButton.type = 'button'
+      retryButton.className = 'mp-retry'
+      retryButton.textContent = 'Retry'
+      retryButton.addEventListener('click', () => retry())
+      foot.append(messageEl, retryButton)
       return
     }
-    const n = models?.length ?? 0
+    const modelCount = models?.length ?? 0
     foot.textContent =
       rendered < total
         ? `Showing ${rendered} of ${total} matches — keep typing to narrow.`
-        : `${total} ${total === 1 ? 'model' : 'models'}${n && total !== n ? ` of ${n}` : ''}`
+        : `${total} ${total === 1 ? 'model' : 'models'}${modelCount && total !== modelCount ? ` of ${modelCount}` : ''}`
   }
 
   function rowFor(opts: {
@@ -347,14 +311,14 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     custom?: boolean
   }): HTMLElement {
     const { model } = opts
-    const row = document.createElement('button')
-    row.type = 'button'
-    row.className = 'mp-row'
-    row.dataset.modelId = model.id
-    if (opts.custom) row.dataset.custom = '1'
-    row.setAttribute('role', 'option')
-    row.setAttribute('aria-selected', model.id === opts.current ? 'true' : 'false')
-    if (model.id === opts.current) row.classList.add('is-current')
+    const rowButton = document.createElement('button')
+    rowButton.type = 'button'
+    rowButton.className = 'mp-row'
+    rowButton.dataset.modelId = model.id
+    if (opts.custom) rowButton.dataset.custom = '1'
+    rowButton.setAttribute('role', 'option')
+    rowButton.setAttribute('aria-selected', model.id === opts.current ? 'true' : 'false')
+    if (model.id === opts.current) rowButton.classList.add('is-current')
 
     const left = document.createElement('span')
     left.className = 'mp-left'
@@ -365,21 +329,21 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     left.appendChild(name)
 
     if (!opts.custom && model.name !== model.id) {
-      const id = document.createElement('span')
-      id.className = 'mp-id'
-      id.textContent = model.id
-      left.appendChild(id)
+      const idSpan = document.createElement('span')
+      idSpan.className = 'mp-id'
+      idSpan.textContent = model.id
+      left.appendChild(idSpan)
     }
 
     const right = document.createElement('span')
     right.className = 'mp-right'
     if (!opts.custom) {
       if (model.context) {
-        const ctx = document.createElement('span')
-        ctx.className = 'mp-ctx'
-        ctx.textContent = formatContext(model.context)
-        ctx.title = `${model.context.toLocaleString()} token context window`
-        right.appendChild(ctx)
+        const contextSpan = document.createElement('span')
+        contextSpan.className = 'mp-ctx'
+        contextSpan.textContent = formatContext(model.context)
+        contextSpan.title = `${model.context.toLocaleString()} token context window`
+        right.appendChild(contextSpan)
       }
       const meta = [model.parameterSize, model.quantization, formatSize(model.size)]
         .filter(Boolean)
@@ -400,9 +364,9 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       right.appendChild(tick)
     }
 
-    row.append(left, right)
-    row.addEventListener('click', () => commit(model.id, opts.custom === true))
-    return row
+    rowButton.append(left, right)
+    rowButton.addEventListener('click', () => commit(model.id, opts.custom === true))
+    return rowButton
   }
   return {
     get isOpen() {

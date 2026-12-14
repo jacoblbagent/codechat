@@ -23,14 +23,14 @@ const NEEDLES = [
 
 const TEXT = /\.(js|mjs|cjs|css|html|json|map|txt|svg|webmanifest)$/i
 
-async function walk(dir) {
-  const out = []
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) out.push(...(await walk(full)))
-    else out.push(full)
+async function walk(directory) {
+  const fileList = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name)
+    if (entry.isDirectory()) fileList.push(...(await walk(full)))
+    else fileList.push(full)
   }
-  return out
+  return fileList
 }
 
 let files
@@ -47,16 +47,16 @@ for (const file of files) {
   if ((await stat(file)).size > 8_000_000) continue
   const text = await readFile(file, 'utf8')
   for (const needle of NEEDLES) {
-    const at = text.indexOf(needle)
-    if (at === -1) continue
-    const line = text.slice(0, at).split('\n').length
+    const matchIndex = text.indexOf(needle)
+    if (matchIndex === -1) continue
+    const line = text.slice(0, matchIndex).split('\n').length
     hits.push(`${relative(DIST, file)}:${line}  contains "${needle}"`)
   }
 }
 
 if (hits.length) {
   console.error('assert-static-clean: the host filesystem bridge leaked into the build:')
-  for (const hit of hits) console.error(`  ${hit}`)
+  for (const hitLine of hits) console.error(`  ${hitLine}`)
   console.error('Every caller must sit behind `import.meta.env.DEV` (see src/host/host-fs.ts).')
   process.exit(1)
 }

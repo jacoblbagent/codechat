@@ -1,64 +1,20 @@
-/**
- * Settings page.
- *
- * Rendered from the catalogue in `settings.ts`, so adding a setting is a data
- * change. The page replaces the editor area (the way VS Code opens settings in
- * an editor tab) rather than squeezing into the 240px side bar.
- *
- * Every control writes through to the store immediately — there is no Save
- * step, matching VS Code. A setting that differs from its default gets a
- * coloured gutter and a reset arrow.
- */
 
-import { SETTING_GROUPS, type SettingDef } from './settings'
+import { SETTING_GROUPS } from './settings'
+import type { SettingDef, SettingsUiDeps } from './types'
+import { SCOPE_HEAD, CUSTOM } from './constants'
 
-export interface SettingsUiDeps {
-  get: (def: SettingDef) => unknown
-  isModified: (def: SettingDef) => boolean
-  set: (def: SettingDef, value: unknown) => void
-  reset: (def: SettingDef) => void
-  /**
-   * Mount a control for a setting whose options come from a live source (see
-   * `SettingDef.optionsSource`). Returns a function that re-reads the value.
-   * The host owns this because the catalogue is data and the *control* is not
-   * — it is the same model picker the chat panel uses.
-   */
-  liveSelect?: (def: SettingDef, host: HTMLElement, label: HTMLLabelElement) => () => void
-  /**
-   * Mount a read-only row (see `SettingDef.infoSource`). Returns a function that
-   * redraws it — called on every `refresh()`, so it must not fetch.
-   */
-  liveInfo?: (def: SettingDef, host: HTMLElement, label: HTMLLabelElement) => () => void
-}
-
-const SCOPE_HEAD: Record<string, { title: string; note: string }> = {
-  vscode: {
-    title: 'VS Code core settings',
-    note: 'Editor, workbench and file settings, using the same names VS Code uses.',
-  },
-  app: {
-    title: 'CodeChat',
-    note: 'Settings this app adds on top of VS Code.',
-  },
-}
-
-/** Values that mean "use a value the list does not offer". */
-const CUSTOM = '__custom__'
-
-/** Dots are legal in an id but hostile to selectors, so flatten them. */
-function domId(def: SettingDef): string {
-  return `set-${def.id.replace(/\./g, '-')}`
+function domId(setting: SettingDef): string {
+  return `set-${setting.id.replace(/\./g, '-')}`
 }
 
 export function createSettingsPage(deps: SettingsUiDeps) {
-  const q = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
-  const root = q('settings-page')
-  const list = q('set-list')
-  const search = q<HTMLInputElement>('set-search')
-  const empty = q('set-empty')
+  const getElement = <T extends HTMLElement>(elementId: string): T => document.getElementById(elementId) as T
+  const root = getElement('settings-page')
+  const list = getElement('set-list')
+  const search = getElement<HTMLInputElement>('set-search')
+  const empty = getElement('set-empty')
   const rows = new Map<string, { row: HTMLElement; sync: () => void }>()
   let query = ''
-  /** 'all', or one of the scopes in the catalogue (`vscode`, `app`). */
   let scope = 'all'
   const chips: HTMLElement[] = []
   const counts = new Map<string, HTMLElement>()
@@ -69,10 +25,10 @@ export function createSettingsPage(deps: SettingsUiDeps) {
   })
   document.getElementById('btn-settings-close')?.addEventListener('click', () => close())
 
-  for (const chip of Array.from(q('set-filter').querySelectorAll<HTMLElement>('.sp-chip'))) {
+  for (const chip of Array.from(getElement('set-filter').querySelectorAll<HTMLElement>('.sp-chip'))) {
     chips.push(chip)
-    const n = chip.querySelector<HTMLElement>('.sp-chip-n')
-    if (n) counts.set(chip.dataset.scope ?? '', n)
+    const chipCount = chip.querySelector<HTMLElement>('.sp-chip-n')
+    if (chipCount) counts.set(chip.dataset.scope ?? '', chipCount)
     chip.addEventListener('click', () => setScope(chip.dataset.scope ?? 'all'))
   }
 
@@ -88,7 +44,6 @@ export function createSettingsPage(deps: SettingsUiDeps) {
     root.classList.add('is-hidden')
   }
 
-  /** Re-read every control from the store (used when another surface changes a value). */
   function refresh(): void {
     for (const { sync } of rows.values()) sync()
   }
@@ -97,14 +52,13 @@ export function createSettingsPage(deps: SettingsUiDeps) {
   function setScope(next: string): void {
     scope = next
     for (const chip of chips) {
-      const on = chip.dataset.scope === scope
-      chip.classList.toggle('is-on', on)
-      chip.setAttribute('aria-selected', String(on))
+      const isActive = chip.dataset.scope === scope
+      chip.classList.toggle('is-on', isActive)
+      chip.setAttribute('aria-selected', String(isActive))
     }
     applyFilter()
   }
 
-  /** How many settings each chip stands for. Counted from the catalogue. */
   function renderCounts(): void {
     const totals = new Map<string, number>([['all', 0]])
     for (const group of SETTING_GROUPS) {
@@ -124,16 +78,16 @@ export function createSettingsPage(deps: SettingsUiDeps) {
       if (group.scope !== scope) {
         scope = group.scope
         const head = SCOPE_HEAD[scope]
-        const h = document.createElement('div')
-        h.className = 'sp-scope'
+        const scopeHeading = document.createElement('div')
+        scopeHeading.className = 'sp-scope'
         const t = document.createElement('h2')
         t.className = 'sp-scope-title'
         t.textContent = head.title
-        const n = document.createElement('p')
-        n.className = 'sp-scope-note'
-        n.textContent = head.note
-        h.append(t, n)
-        list.appendChild(h)
+        const noteEl = document.createElement('p')
+        noteEl.className = 'sp-scope-note'
+        noteEl.textContent = head.note
+        scopeHeading.append(t, noteEl)
+        list.appendChild(scopeHeading)
       }
 
       const section = document.createElement('section')
@@ -145,166 +99,162 @@ export function createSettingsPage(deps: SettingsUiDeps) {
       title.textContent = group.label
       section.appendChild(title)
 
-      for (const def of group.settings) {
-        const row = buildRow(def)
-        section.appendChild(row.row)
-        rows.set(def.id, row)
+      for (const setting of group.settings) {
+        const rowData = buildRow(setting)
+        section.appendChild(rowData.row)
+        rows.set(setting.id, rowData)
       }
       list.appendChild(section)
     }
   }
 
-  function buildRow(def: SettingDef): { row: HTMLElement; sync: () => void } {
-    const info = def.type === 'info'
-    const row = document.createElement('div')
-    row.className = info ? 'sp-row is-info' : 'sp-row'
-    row.dataset.setting = def.id
+  function buildRow(setting: SettingDef): { row: HTMLElement; sync: () => void } {
+    const info = setting.type === 'info'
+    const rowElement = document.createElement('div')
+    rowElement.className = info ? 'sp-row is-info' : 'sp-row'
+    rowElement.dataset.setting = setting.id
 
     const info_ = document.createElement('div')
     info_.className = 'sp-info'
 
     const label = document.createElement('label')
     label.className = 'sp-label'
-    label.textContent = def.label
-    label.htmlFor = domId(def)
+    label.textContent = setting.label
+    label.htmlFor = domId(setting)
 
-    const id = document.createElement('div')
-    id.className = 'sp-id'
-    id.textContent = def.id
+    const idElement = document.createElement('div')
+    idElement.className = 'sp-id'
+    idElement.textContent = setting.id
 
     const desc = document.createElement('div')
     desc.className = 'sp-desc'
-    desc.textContent = def.description
+    desc.textContent = setting.description
 
-    info_.append(label, id, desc)
+    info_.append(label, idElement, desc)
 
     const control = document.createElement('div')
     control.className = 'sp-control'
-    const sync = buildControl(def, control, label)
+    const sync = buildControl(setting, control, label)
 
-    row.append(info_, control)
+    rowElement.append(info_, control)
 
-    // A read-only row reports a value; there is nothing to reset.
     if (!info) {
       const reset = document.createElement('button')
       reset.type = 'button'
       reset.className = 'sp-reset'
-      reset.title = `Reset ${def.label} to its default`
-      reset.setAttribute('aria-label', `Reset ${def.label}`)
+      reset.title = `Reset ${setting.label} to its default`
+      reset.setAttribute('aria-label', `Reset ${setting.label}`)
       reset.textContent = '↺'
       reset.addEventListener('click', () => {
-        deps.reset(def)
+        deps.reset(setting)
         refresh()
       })
-      row.appendChild(reset)
+      rowElement.appendChild(reset)
     }
 
     sync()
-    return { row, sync }
+    return { row: rowElement, sync }
   }
 
   function buildControl(
-    def: SettingDef,
+    setting: SettingDef,
     host: HTMLElement,
     label: HTMLLabelElement,
   ): () => void {
     const markModified = (): void => {
-      const row = host.closest<HTMLElement>('.sp-row')
-      row?.classList.toggle('is-modified', deps.isModified(def))
+      const rowElement = host.closest<HTMLElement>('.sp-row')
+      rowElement?.classList.toggle('is-modified', deps.isModified(setting))
     }
 
-    if (def.type === 'info' && deps.liveInfo) {
-      // It reports a value rather than holding one, so the label must not
-      // claim a form control that does not exist.
+    if (setting.type === 'info' && deps.liveInfo) {
       label.removeAttribute('for')
-      const syncLive = deps.liveInfo(def, host, label)
+      const syncLive = deps.liveInfo(setting, host, label)
       return () => {
         syncLive()
         markModified()
       }
     }
 
-    if (def.type === 'boolean') {
+    if (setting.type === 'boolean') {
       const input = document.createElement('input')
       input.type = 'checkbox'
-      input.id = domId(def)
+      input.id = domId(setting)
       input.className = 'sp-check'
       input.addEventListener('change', () => {
-        deps.set(def, input.checked)
+        deps.set(setting, input.checked)
         markModified()
       })
       host.appendChild(input)
       label.htmlFor = input.id
       return () => {
-        input.checked = deps.get(def) === true
+        input.checked = deps.get(setting) === true
         markModified()
       }
     }
 
-    if (def.type === 'number') {
+    if (setting.type === 'number') {
       const input = document.createElement('input')
       input.type = 'number'
-      input.id = domId(def)
+      input.id = domId(setting)
       input.className = 'sp-num'
-      if (def.min !== undefined) input.min = String(def.min)
-      if (def.max !== undefined) input.max = String(def.max)
-      input.step = String(def.step ?? 1)
-      // Commit on change, not input: a half-typed number is not a value.
+      if (setting.min !== undefined) input.min = String(setting.min)
+      if (setting.max !== undefined) input.max = String(setting.max)
+      input.step = String(setting.step ?? 1)
       input.addEventListener('change', () => {
         let value = Number(input.value)
         if (!Number.isFinite(value)) {
-          input.value = String(deps.get(def))
+          input.value = String(deps.get(setting))
           return
         }
-        if (def.min !== undefined) value = Math.max(def.min, value)
-        if (def.max !== undefined) value = Math.min(def.max, value)
-        deps.set(def, value)
+        if (setting.min !== undefined) value = Math.max(setting.min, value)
+        if (setting.max !== undefined) value = Math.min(setting.max, value)
+        deps.set(setting, value)
         input.value = String(value)
         markModified()
       })
       host.appendChild(input)
       label.htmlFor = input.id
       return () => {
-        input.value = String(deps.get(def))
+        input.value = String(deps.get(setting))
         markModified()
       }
     }
 
-    if (def.type === 'select' && def.optionsSource && deps.liveSelect) {
-      const syncLive = deps.liveSelect(def, host, label)
+    if (setting.type === 'select' && setting.optionsSource && deps.liveSelect) {
+      const syncLive = deps.liveSelect(setting, host, label)
       return () => {
         syncLive()
         markModified()
       }
     }
 
-    if (def.type === 'select') {
+    if (setting.type === 'select') {
       const select = document.createElement('select')
-      select.id = domId(def)
+      select.id = domId(setting)
       select.className = 'sp-select'
-      for (const opt of def.options ?? []) {
-        const o = document.createElement('option')
-        o.value = opt.value
-        o.textContent = opt.label
-        select.appendChild(o)
+      for (const option of setting.options ?? []) {
+        const optionEl = document.createElement('option')
+        optionEl.value = option.value
+        optionEl.textContent = option.label
+        select.appendChild(optionEl)
       }
-      if (def.allowCustom) {
-        const o = document.createElement('option')
-        o.value = CUSTOM
-        o.textContent = 'Custom…'
-        select.appendChild(o)
+      if (setting.allowCustom) {
+        const optionEl = document.createElement('option')
+        optionEl.value = CUSTOM
+        optionEl.textContent = 'Custom…'
+        select.appendChild(optionEl)
       }
 
       let custom: HTMLInputElement | null = null
-      if (def.allowCustom) {
+      if (setting.allowCustom) {
         custom = document.createElement('input')
         custom.type = 'text'
         custom.className = 'sp-text is-hidden'
-        custom.placeholder = def.placeholder ?? ''
-        custom.setAttribute('aria-label', `${def.label} (custom value)`)
+        custom.placeholder = setting.placeholder ?? ''
+        custom.setAttribute('aria-label', `${setting.label} (custom value)`)
         custom.addEventListener('change', () => {
           const value = custom!.value.trim()
-          if (value) deps.set(def, value)
+          if (value) deps.set(setting, value)
           refresh()
         })
       }
@@ -315,7 +265,7 @@ export function createSettingsPage(deps: SettingsUiDeps) {
           custom?.focus()
           return
         }
-        deps.set(def, select.value)
+        deps.set(setting, select.value)
         refresh()
       })
 
@@ -324,8 +274,8 @@ export function createSettingsPage(deps: SettingsUiDeps) {
       label.htmlFor = select.id
 
       return () => {
-        const value = String(deps.get(def) ?? '')
-        const known = (def.options ?? []).some((o) => o.value === value)
+        const value = String(deps.get(setting) ?? '')
+        const known = (setting.options ?? []).some((option) => option.value === value)
         select.value = known ? value : CUSTOM
         if (custom) {
           custom.classList.toggle('is-hidden', known)
@@ -335,35 +285,33 @@ export function createSettingsPage(deps: SettingsUiDeps) {
       }
     }
 
-    // text / password
     const input = document.createElement('input')
-    input.type = def.type === 'password' ? 'password' : 'text'
-    input.id = domId(def)
-    input.className = def.wide ? 'sp-text is-wide' : 'sp-text'
-    input.placeholder = def.placeholder ?? ''
+    input.type = setting.type === 'password' ? 'password' : 'text'
+    input.id = domId(setting)
+    input.className = setting.wide ? 'sp-text is-wide' : 'sp-text'
+    input.placeholder = setting.placeholder ?? ''
     input.autocomplete = 'off'
-    // Commit on change (blur / Enter) so a half-typed value never lands.
     input.addEventListener('change', () => {
-      deps.set(def, input.value.trim())
+      deps.set(setting, input.value.trim())
       markModified()
     })
     host.appendChild(input)
     label.htmlFor = input.id
 
-    if (def.clearable) {
+    if (setting.clearable) {
       const clear = document.createElement('button')
       clear.type = 'button'
       clear.className = 'btn sp-clear'
       clear.textContent = 'Clear'
       clear.addEventListener('click', () => {
-        deps.set(def, '')
+        deps.set(setting, '')
         refresh()
       })
       host.appendChild(clear)
     }
 
     return () => {
-      const value = String(deps.get(def) ?? '')
+      const value = String(deps.get(setting) ?? '')
       if (document.activeElement !== input) input.value = value
       markModified()
     }
@@ -371,35 +319,33 @@ export function createSettingsPage(deps: SettingsUiDeps) {
 
   /* ── search ───────────────────────────────────────────────── */
   function applyFilter(): void {
-    const q = query
+    const searchQuery = query
     let shown = 0
     for (const group of SETTING_GROUPS) {
       const section = list.querySelector<HTMLElement>(`[data-group="${group.id}"]`)
       if (!section) continue
       const inScope = scope === 'all' || group.scope === scope
       let groupShown = 0
-      for (const def of group.settings) {
-        const entry = rows.get(def.id)
+      for (const setting of group.settings) {
+        const entry = rows.get(setting.id)
         if (!entry) continue
-        const hay = `${def.id} ${def.label} ${def.description} ${group.label}`.toLowerCase()
-        const hit = inScope && (!q || q.split(/\s+/).every((part) => hay.includes(part)))
-        entry.row.classList.toggle('is-hidden', !hit)
-        if (hit) groupShown += 1
+        const haystack = `${setting.id} ${setting.label} ${setting.description} ${group.label}`.toLowerCase()
+        const isHit = inScope && (!searchQuery || searchQuery.split(/\s+/).every((part) => haystack.includes(part)))
+        entry.row.classList.toggle('is-hidden', !isHit)
+        if (isHit) groupShown += 1
       }
-      // Hide the whole group (and its scope heading, if it has no groups left)
       section.classList.toggle('is-hidden', groupShown === 0)
       shown += groupShown
     }
 
-    // Scope headings follow their groups.
     for (const head of list.querySelectorAll<HTMLElement>('.sp-scope')) {
       let node = head.nextElementSibling
-      let any = false
+      let anyVisible = false
       while (node && !node.classList.contains('sp-scope')) {
-        if (!node.classList.contains('is-hidden')) any = true
+        if (!node.classList.contains('is-hidden')) anyVisible = true
         node = node.nextElementSibling
       }
-      head.classList.toggle('is-hidden', !any)
+      head.classList.toggle('is-hidden', !anyVisible)
     }
 
     empty.classList.toggle('is-hidden', shown > 0)

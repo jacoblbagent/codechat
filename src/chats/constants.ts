@@ -32,26 +32,17 @@ export const COMMANDS: Record<string, string> = {
   '/docs': 'Add concise doc comments to the active file and return the updated file.',
 }
 
-/** Pending-image cap and the pixel budget each image is downscaled to. */
 export const MAX_PENDING_IMAGES = 4
 export const MAX_IMAGE_EDGE = 1280
 
-/** Hard cap on agent tool rounds per user turn — backstop for runaway loops. */
 export const MAX_TOOL_ROUNDS = 30
-/** Identical (name, args) calls allowed before the guard short-circuits them. */
 export const REPEAT_LIMIT = 2
 
 export const SESSIONS_KEY = 'codechat.sessions.v1'
-/** Beyond this the oldest conversations are dropped when saving. */
 export const SESSION_LIMIT = 20
-/** Stored transcripts are bounded — localStorage is ~5 MB for the whole origin. */
 export const TURNS_KEPT = 60
 
-/** Distance from the bottom (px) within which the transcript keeps following the stream. */
 export const STICK_TOLERANCE_PX = 60
-/** What the message box says when it is empty; a leading slash swaps it for a
- *  command hint, so the row the hint used to occupy is gone. */
 export const INPUT_PLACEHOLDER = 'Ask about your code…'
 
-/** Keys whose string values name a file in the agent tool schemas. */
 export const PATH_KEYS = new Set(['path', 'file', 'file_path', 'filepath'])

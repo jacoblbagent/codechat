@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld('codechatShell', {
   minimize: () => ipcRenderer.send('shell:minimize'),
   toggleMaximize: () => ipcRenderer.send('shell:toggle-maximize'),
   close: () => ipcRenderer.send('shell:close'),
+  newWindow: () => ipcRenderer.send('shell:new-window'),
 })

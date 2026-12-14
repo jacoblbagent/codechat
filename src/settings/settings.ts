@@ -1,123 +1,63 @@
-/**
- * Settings catalogue.
- *
- * Two scopes, rendered as two sections of the settings page:
- *
- *  - `vscode` — the core settings a VS Code user expects, under `editor.*`,
- *    `workbench.*` and `files.*`. Every id matches the real VS Code setting
- *    name, and every `monaco` path is a real option in the Monaco editor
- *    options interface (0.52.x), not a guess.
- *  - `app` — settings this project invented, kept in their own section.
- *
- * Defaults are the values this IDE actually ships with, so a fresh install
- * looks exactly like it did before the settings page existed. Where that
- * differs from VS Code's factory default (this app ships a 2-space indent, a
- * ligature-friendly font stack and lineHeight 1.55), the app's value wins —
- * the page shows the configuration, not the upstream default.
- */
 
-export type Scope = 'vscode' | 'app'
+import { FONT_STACK } from './constants'
+import type { SettingDef, SettingGroup } from './types'
+export { FONT_STACK }
 
-export interface SelectOption {
-  value: string
-  label: string
-}
-
-export interface SettingDef {
-  /** Dotted id, matching the VS Code setting name where one exists. */
-  id: string
-  label: string
-  description: string
-  type: 'boolean' | 'number' | 'select' | 'text' | 'password' | 'info'
-  default: string | number | boolean
-  options?: SelectOption[]
-  min?: number
-  max?: number
-  step?: number
-  placeholder?: string
-  /** Dot path into the Monaco editor options, e.g. `minimap.enabled`. */
-  monaco?: string
-  /** Shell-owned rather than Monaco-owned. */
-  ui?: 'theme' | 'sidebarWidth' | 'chatWidth'
-  /** A select that also accepts a free-form value (model ids). */
-  allowCustom?: boolean
-  /**
-   * A select whose options come from a live source rather than `options`.
-   * The settings page renders whatever the host mounts for this key (see
-   * `SettingsUiDeps.liveSelect`); without one the row degrades to a text field.
-   */
-  optionsSource?: 'ollama-models'
-  /** Password fields get a Clear button. */
-  clearable?: boolean
-  /** Long single-line values (a font stack) get a wider field. */
-  wide?: boolean
-}
-
-export interface SettingGroup {
-  id: string
-  label: string
-  scope: Scope
-  settings: SettingDef[]
-}
-
-export const FONT_STACK =
-  "'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace"
-
-const s = (
-  id: string,
+const makeSetting = (
+  settingId: string,
   label: string,
   description: string,
   type: SettingDef['type'],
-  def: string | number | boolean,
+  defaultValue: string | number | boolean,
   extra: Partial<SettingDef> = {},
-): SettingDef => ({ id, label, description, type, default: def, ...extra })
+): SettingDef => ({ id: settingId, label, description, type, default: defaultValue, ...extra })
 
-const sel = (
-  id: string,
+const makeSelectSetting = (
+  settingId: string,
   label: string,
   description: string,
-  def: string,
+  defaultValue: string,
   options: [string, string][],
   extra: Partial<SettingDef> = {},
 ): SettingDef =>
-  s(id, label, description, 'select', def, {
-    options: options.map(([value, l]) => ({ value, label: l })),
+  makeSetting(settingId, label, description, 'select', defaultValue, {
+    options: options.map(([value, labelText]) => ({ value, label: labelText })),
     ...extra,
   })
 
-const num = (
-  id: string,
+const makeNumberSetting = (
+  settingId: string,
   label: string,
   description: string,
-  def: number,
-  min: number,
-  max: number,
+  defaultValue: number,
+  minValue: number,
+  maxValue: number,
   extra: Partial<SettingDef> = {},
-): SettingDef => s(id, label, description, 'number', def, { min, max, step: 1, ...extra })
+): SettingDef => makeSetting(settingId, label, description, 'number', defaultValue, { min: minValue, max: maxValue, step: 1, ...extra })
 
 const bool = (
-  id: string,
+  settingId: string,
   label: string,
   description: string,
-  def: boolean,
+  defaultValue: boolean,
   extra: Partial<SettingDef> = {},
-): SettingDef => s(id, label, description, 'boolean', def, extra)
+): SettingDef => makeSetting(settingId, label, description, 'boolean', defaultValue, extra)
 
-const edit = (id: string, label: string, description: string, type: SettingDef['type'],
-  def: string | number | boolean, monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
-  s(id, label, description, type, def, { monaco, ...extra })
+const edit = (settingId: string, label: string, description: string, type: SettingDef['type'],
+  defaultValue: string | number | boolean, monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
+  makeSetting(settingId, label, description, type, defaultValue, { monaco, ...extra })
 
-const editSel = (id: string, label: string, description: string, def: string,
+const editSel = (settingId: string, label: string, description: string, defaultValue: string,
   options: [string, string][], monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
-  sel(id, label, description, def, options, { monaco, ...extra })
+  makeSelectSetting(settingId, label, description, defaultValue, options, { monaco, ...extra })
 
-const editNum = (id: string, label: string, description: string, def: number,
-  min: number, max: number, monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
-  num(id, label, description, def, min, max, { monaco, ...extra })
+const editNum = (settingId: string, label: string, description: string, defaultValue: number,
+  minValue: number, maxValue: number, monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
+  makeNumberSetting(settingId, label, description, defaultValue, minValue, maxValue, { monaco, ...extra })
 
-const editBool = (id: string, label: string, description: string, def: boolean,
+const editBool = (settingId: string, label: string, description: string, defaultValue: boolean,
   monaco: string, extra: Partial<SettingDef> = {}): SettingDef =>
-  bool(id, label, description, def, { monaco, ...extra })
+  bool(settingId, label, description, defaultValue, { monaco, ...extra })
 
 export const SETTING_GROUPS: SettingGroup[] = [
   /* ══ VS Code core: Editor ═══════════════════════════════════ */
@@ -364,7 +304,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
     label: 'Workbench',
     scope: 'vscode',
     settings: [
-      s('workbench.colorTheme', 'Colour theme', 'The colour theme for the whole workbench.',
+      makeSetting('workbench.colorTheme', 'Colour theme', 'The colour theme for the whole workbench.',
         'select', 'dark', {
           ui: 'theme',
           options: [
@@ -372,9 +312,9 @@ export const SETTING_GROUPS: SettingGroup[] = [
             { value: 'light', label: 'One Dark Pro Light' },
           ],
         }),
-      num('workbench.sideBarWidth', 'Side bar width', 'Width of the explorer side bar, in pixels.',
+      makeNumberSetting('workbench.sideBarWidth', 'Side bar width', 'Width of the explorer side bar, in pixels.',
         240, 160, 500, { ui: 'sidebarWidth' }),
-      num('workbench.chatPanelWidth', 'Chat panel width', 'Width of the AI chat panel, in pixels.',
+      makeNumberSetting('workbench.chatPanelWidth', 'Chat panel width', 'Width of the AI chat panel, in pixels.',
         400, 280, 760, { ui: 'chatWidth' }),
     ],
   },
@@ -383,10 +323,10 @@ export const SETTING_GROUPS: SettingGroup[] = [
     label: 'Files',
     scope: 'vscode',
     settings: [
-      sel('files.autoSave', 'Auto save',
+      makeSelectSetting('files.autoSave', 'Auto save',
         'Write changes to disk automatically. Only applies to a real folder opened from your machine; the built-in demo workspace has no files to write.',
         'off', [['off', 'off'], ['afterDelay', 'afterDelay']]),
-      num('files.autoSaveDelay', 'Auto save delay',
+      makeNumberSetting('files.autoSaveDelay', 'Auto save delay',
         'Delay after typing before an auto save, in milliseconds.', 1000, 200, 10000,
         { step: 100 }),
       bool('files.trimTrailingWhitespace', 'Trim trailing whitespace',
@@ -404,61 +344,330 @@ export const SETTING_GROUPS: SettingGroup[] = [
     label: 'CodeChat',
     scope: 'app',
     settings: [
-      sel('codechat.model', 'Model',
+      makeSelectSetting('codechat.model', 'Model',
         'The model the chat panel talks to. The list is every model pulled into the local Ollama daemon.',
         'qwen3.6-27b:latest-ctx81920', [],
         { optionsSource: 'ollama-models', allowCustom: true, placeholder: 'model:tag' }),
-      sel('codechat.reasoning', 'Thinking level',
+      makeSelectSetting('codechat.reasoning', 'Thinking level',
         'How much reasoning the model does before answering. Off disables thinking.',
         'off', [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]),
-      sel('codechat.numCtx', 'Context window',
+      makeSelectSetting('codechat.numCtx', 'Context window',
         "Tokens of context Ollama keeps per request (num_ctx). Auto keeps the model's own setting.",
         '0', [['0', 'Auto (model default)'], ['8192', '8,192'], ['16384', '16,384'], ['32768', '32,768'], ['65536', '65,536'], ['131072', '131,072']]),
-      num('codechat.maxContextChars', 'Max context characters',
+      makeNumberSetting('codechat.maxContextChars', 'Max context characters',
         'Cap on the whole-file context block sent with a message.', 24000, 2000, 200000,
         { step: 1000 }),
     ],
   },
 ]
 
-export const ALL_SETTINGS: SettingDef[] = SETTING_GROUPS.flatMap((g) => g.settings)
+export const ALL_SETTINGS: SettingDef[] = SETTING_GROUPS.flatMap((group) => group.settings)
 
-const BY_ID = new Map(ALL_SETTINGS.map((d) => [d.id, d]))
+const BY_ID = new Map(ALL_SETTINGS.map((setting) => [setting.id, setting]))
 
-export function settingById(id: string): SettingDef | undefined {
-  return BY_ID.get(id)
+export function settingById(settingId: string): SettingDef | undefined {
+  return BY_ID.get(settingId)
 }
 
-export const CORE_SETTINGS = ALL_SETTINGS.filter((d) => !d.id.startsWith('codechat.') && !d.ui)
+export const CORE_SETTINGS = ALL_SETTINGS.filter((setting) => !setting.id.startsWith('codechat.') && !setting.ui)
 
-/** Defaults for the persisted `core` map. */
 export function defaultCore(): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const d of CORE_SETTINGS) out[d.id] = d.default
-  return out
+  const output: Record<string, unknown> = {}
+  for (const setting of CORE_SETTINGS) output[setting.id] = setting.default
+  return output
 }
 
-/**
- * Fold a `{ 'id': value }` map into a nested Monaco options object, using each
- * definition's `monaco` path. The result is cast to IEditorOptions at the call
- * site; the paths and value types come from this catalogue, which was written
- * against Monaco's own options interface.
- */
-export function buildMonacoOptions(get: (def: SettingDef) => unknown): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const def of ALL_SETTINGS) {
-    if (!def.monaco) continue
-    const parts = def.monaco.split('.')
-    let cur: Record<string, unknown> = out
-    for (let i = 0; i < parts.length - 1; i++) {
-      const next = cur[parts[i]]
-      if (!next || typeof next !== 'object') cur[parts[i]] = {}
-      cur = cur[parts[i]] as Record<string, unknown>
+export function buildMonacoOptions(getValue: (setting: SettingDef) => unknown): Record<string, unknown> {
+  const output: Record<string, unknown> = {}
+  for (const setting of ALL_SETTINGS) {
+    if (!setting.monaco) continue
+    const parts = setting.monaco.split('.')
+    let currentNode: Record<string, unknown> = output
+    for (let index = 0; index < parts.length - 1; index++) {
+      const next = currentNode[parts[index]]
+      if (!next || typeof next !== 'object') currentNode[parts[index]] = {}
+      currentNode = currentNode[parts[index]] as Record<string, unknown>
     }
-    cur[parts[parts.length - 1]] = get(def)
+    currentNode[parts[parts.length - 1]] = getValue(setting)
   }
-  return out
+  return output
 }
 
-/** Settings that need a Monaco option update, grouped so it can be done in one call. */
-export const MONACO_SETTING_IDS = ALL_SETTINGS.filter((d) => d.monaco).map((d) => d.id)
+export const MONACO_SETTING_IDS = ALL_SETTINGS.filter((setting) => setting.monaco).map((setting) => setting.id)
+
+/* ══════════════════════════════════════════════════════════════
+   State — persistence and accessor layer
+
+   One owner for the app's settings and UI state: the localStorage keys, the
+   typed accessors the settings page and the chat config talk to, and the
+   apply hooks that push a change through to whatever it drives. Everything
+   here goes through the same functions the page uses, so the two never
+   disagree about a value.
+   ══════════════════════════════════════════════════════════════ */
+
+import { DEFAULT_MODEL } from '../ollama/ollama'
+import { SETTINGS_KEY, UI_KEY, REASONING_LEVELS } from '../constants'
+import type { monaco } from '../monaco/monaco'
+import type { Settings, UiState } from '../types'
+
+export interface SettingsStateDeps {
+  getEditor(): { updateOptions(options: monaco.editor.IEditorOptions): void; layout(): void }
+  elements: { thinkSelect: HTMLSelectElement; ctxSelect: HTMLSelectElement }
+  getChat(): { refreshModelBadge(): void } | null
+  getSettingsJson(): { externalChange(): void } | null
+  syncModelSurfaces(): void
+  applyUi(): void
+  runAutoSave(): void
+}
+
+export interface SettingsState {
+  get settings(): Settings
+  uiState: UiState
+  getSetting(settingDef: SettingDef): unknown
+  isSettingModified(settingDef: SettingDef): boolean
+  coreValue(settingId: string): unknown
+  coreNumber(settingId: string, fallback: number): number
+  coreBool(settingId: string): boolean
+  monacoCoreOptions(): monaco.editor.IEditorOptions
+  applySetting(settingDef: SettingDef): void
+  setSetting(settingDef: SettingDef, value: unknown): void
+  resetSetting(settingDef: SettingDef): void
+  applySettingsFromJson(values: Record<string, unknown>): void
+  applyBulk<T>(fn: () => T): T
+  applySaveTransforms(text: string): string
+  scheduleAutoSave(): void
+  saveUi(): void
+  saveSettings(): void
+}
+
+export function createSettingsState(deps: SettingsStateDeps): SettingsState {
+  const fallback: Settings = { model: DEFAULT_MODEL, reasoning: 'off', core: {} }
+
+  function initialTheme(): 'dark' | 'light' {
+    const preset = document.documentElement.dataset.theme
+    return preset === 'light' ? 'light' : 'dark'
+  }
+
+  function loadSettings(): Settings {
+    try {
+      const rawSettings = localStorage.getItem(SETTINGS_KEY)
+      if (!rawSettings) return fallback
+      const merged = { ...fallback, ...(JSON.parse(rawSettings) as Partial<Settings>) }
+      if (!REASONING_LEVELS.includes(merged.reasoning)) merged.reasoning = 'off'
+      merged.core = { ...defaultCore(), ...(merged.core ?? {}) }
+      return merged
+    } catch {
+      return fallback
+    }
+  }
+
+  function saveSettings(): void {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+    } catch {
+    }
+  }
+
+  function loadUi(): UiState {
+    const uiFallback: UiState = {
+      chatCollapsed: false,
+      sidebarCollapsed: false,
+      chatWidth: 400,
+      sidebarWidth: 240,
+      theme: initialTheme(),
+    }
+    try {
+      const rawUi = localStorage.getItem(UI_KEY)
+      if (!rawUi) return uiFallback
+      return { ...uiFallback, ...(JSON.parse(rawUi) as Partial<UiState>) }
+    } catch {
+      return uiFallback
+    }
+  }
+
+  let settings = loadSettings()
+  const uiState = loadUi()
+  let applyingSettingsJson = false
+  let autoSaveTimer: number | null = null
+
+  function saveUi(): void {
+    try {
+      localStorage.setItem(UI_KEY, JSON.stringify(uiState))
+    } catch {
+    }
+    if (!applyingSettingsJson) deps.getSettingsJson()?.externalChange()
+  }
+
+  function getSetting(settingDef: SettingDef): unknown {
+    switch (settingDef.id) {
+      case 'codechat.model':
+        return settings.model
+      case 'codechat.reasoning':
+        return settings.reasoning
+      case 'workbench.colorTheme':
+        return uiState.theme
+      case 'workbench.sideBarWidth':
+        return uiState.sidebarWidth
+      case 'workbench.chatPanelWidth':
+        return uiState.chatWidth
+      default:
+        return settings.core[settingDef.id] ?? settingDef.default
+    }
+  }
+
+  function isSettingModified(settingDef: SettingDef): boolean {
+    if (settingDef.type === 'info') return false
+    const value = getSetting(settingDef)
+    if (typeof settingDef.default === 'number') return Number(value) !== settingDef.default
+    return value !== settingDef.default
+  }
+
+  function coreValue(settingId: string): unknown {
+    const settingDef = settingById(settingId)
+    return settingDef ? getSetting(settingDef) : undefined
+  }
+  function coreNumber(settingId: string, fallbackValue: number): number {
+    const value = Number(coreValue(settingId))
+    return Number.isFinite(value) ? value : fallbackValue
+  }
+  function coreBool(settingId: string): boolean {
+    return coreValue(settingId) === true
+  }
+
+  function monacoCoreOptions(): monaco.editor.IEditorOptions {
+    return buildMonacoOptions(getSetting) as unknown as monaco.editor.IEditorOptions
+  }
+
+  function clamp(value: number, minBound: number, maxBound: number): number {
+    return Math.min(Math.max(value, minBound), maxBound)
+  }
+
+  function applySaveTransforms(text: string): string {
+    let outText = text
+    if (coreBool('files.trimTrailingWhitespace')) outText = outText.replace(/[ \t]+$/gm, '')
+    if (coreBool('files.trimFinalNewlines')) outText = outText.replace(/\n+$/, '')
+    if (coreBool('files.insertFinalNewline') && !outText.endsWith('\n')) outText += '\n'
+    return outText
+  }
+
+  function scheduleAutoSave(): void {
+    if (autoSaveTimer !== null) {
+      clearTimeout(autoSaveTimer)
+      autoSaveTimer = null
+    }
+    if (coreValue('files.autoSave') !== 'afterDelay') return
+    autoSaveTimer = window.setTimeout(() => {
+      autoSaveTimer = null
+      deps.runAutoSave()
+    }, coreNumber('files.autoSaveDelay', 1000))
+  }
+
+  function applySetting(settingDef: SettingDef): void {
+    if (settingDef.monaco) {
+      deps.getEditor().updateOptions(monacoCoreOptions())
+      return
+    }
+    switch (settingDef.id) {
+      case 'codechat.model':
+        deps.getChat()?.refreshModelBadge()
+        deps.syncModelSurfaces()
+        break
+      case 'codechat.reasoning':
+        deps.elements.thinkSelect.value = settings.reasoning
+        break
+      case 'codechat.numCtx':
+        deps.elements.ctxSelect.value = String(coreNumber('codechat.numCtx', 0))
+        break
+      case 'workbench.colorTheme':
+      case 'workbench.sideBarWidth':
+      case 'workbench.chatPanelWidth':
+        deps.applyUi()
+        deps.getEditor().layout()
+        break
+      case 'files.autoSave':
+      case 'files.autoSaveDelay':
+        scheduleAutoSave()
+        break
+    }
+  }
+
+  function setSetting(settingDef: SettingDef, value: unknown): void {
+    switch (settingDef.id) {
+      case 'codechat.model':
+        settings = { ...settings, model: String(value) || DEFAULT_MODEL }
+        break
+      case 'codechat.reasoning':
+        settings = { ...settings, reasoning: value as Settings['reasoning'] }
+        break
+      case 'workbench.colorTheme':
+        uiState.theme = value === 'light' ? 'light' : 'dark'
+        break
+      case 'workbench.sideBarWidth':
+        uiState.sidebarWidth = clamp(Number(value), 160, 500)
+        break
+      case 'workbench.chatPanelWidth':
+        uiState.chatWidth = clamp(Number(value), 280, 760)
+        break
+      default:
+        settings = { ...settings, core: { ...settings.core, [settingDef.id]: value } }
+    }
+    saveSettings()
+    saveUi()
+    applySetting(settingDef)
+  }
+
+  function resetSetting(settingDef: SettingDef): void {
+    setSetting(settingDef, settingDef.default)
+  }
+
+  function sameSettingValue(valueA: unknown, valueB: unknown): boolean {
+    if (typeof valueA === 'number' || typeof valueB === 'number') return Number(valueA) === Number(valueB)
+    return valueA === valueB
+  }
+
+  function applySettingsFromJson(values: Record<string, unknown>): void {
+    applyingSettingsJson = true
+    try {
+      for (const settingDef of ALL_SETTINGS.filter((setting) => setting.type !== 'info')) {
+        const present = Object.prototype.hasOwnProperty.call(values, settingDef.id)
+        const next = present ? values[settingDef.id] : settingDef.default
+        if (sameSettingValue(getSetting(settingDef), next)) continue
+        setSetting(settingDef, next)
+      }
+    } finally {
+      applyingSettingsJson = false
+    }
+    deps.getEditor().layout()
+  }
+
+  function applyBulk<T>(fn: () => T): T {
+    applyingSettingsJson = true
+    try {
+      return fn()
+    } finally {
+      applyingSettingsJson = false
+    }
+  }
+
+  return {
+    get settings() {
+      return settings
+    },
+    uiState,
+    getSetting,
+    isSettingModified,
+    coreValue,
+    coreNumber,
+    coreBool,
+    monacoCoreOptions,
+    applySetting,
+    setSetting,
+    resetSetting,
+    applySettingsFromJson,
+    applyBulk,
+    applySaveTransforms,
+    scheduleAutoSave,
+    saveUi,
+    saveSettings,
+  }
+}

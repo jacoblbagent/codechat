@@ -1,76 +1,62 @@
 import { MAX_IMAGE_EDGE, MAX_PENDING_IMAGES } from './constants'
-import type { ImageAttachment, ChatSession } from './types'
+import type { ImageAttachment, ChatSession, ImageStagerDeps } from './types'
 
 export function dataUrlToBase64(dataUrl: string): string {
-  const i = dataUrl.indexOf(',')
-  return i < 0 ? '' : dataUrl.slice(i + 1)
+  const commaIndex = dataUrl.indexOf(',')
+  return commaIndex < 0 ? '' : dataUrl.slice(commaIndex + 1)
 }
 
-/** Read one image file, downscale to MAX_IMAGE_EDGE, return a JPEG data URL. */
 export function downscaleImage(file: File): Promise<ImageAttachment> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      const longest = Math.max(img.naturalWidth, img.naturalHeight)
+    const objectUrl = URL.createObjectURL(file)
+    const image = new Image()
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const longest = Math.max(image.naturalWidth, image.naturalHeight)
       const scale = longest > MAX_IMAGE_EDGE ? MAX_IMAGE_EDGE / longest : 1
-      const w = Math.max(1, Math.round(img.naturalWidth * scale))
-      const h = Math.max(1, Math.round(img.naturalHeight * scale))
+      const targetWidth = Math.max(1, Math.round(image.naturalWidth * scale))
+      const targetHeight = Math.max(1, Math.round(image.naturalHeight * scale))
       const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
-      if (!ctx) { reject(new Error('Canvas is unavailable')); return }
-      ctx.drawImage(img, 0, 0, w, h)
+      canvas.width = targetWidth
+      canvas.height = targetHeight
+      const context = canvas.getContext('2d')
+      if (!context) { reject(new Error('Canvas is unavailable')); return }
+      context.drawImage(image, 0, 0, targetWidth, targetHeight)
       resolve({ name: file.name || 'image', mime: 'image/jpeg', dataUrl: canvas.toDataURL('image/jpeg', 0.85) })
     }
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image file')) }
-    img.src = url
+    image.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Could not read that image file')) }
+    image.src = objectUrl
   })
 }
 
-export interface ImageStagerDeps {
-  /** The session images are staged on — resolved at call time, so tab switches behave. */
-  session(): ChatSession
-  toast(message: string, kind?: 'ok' | 'err'): void
-  /** Persist after images are staged or removed. */
-  persist(): void
-  /** The thumbnail strip element above the composer. */
-  imageStrip: HTMLElement
-}
-
-/** Stages image attachments on the active session and renders the thumbnail strip. */
 export function createImageStager(deps: ImageStagerDeps) {
-  /** Refresh the thumbnail strip above the composer box. */
   function renderStrip(session: ChatSession): void {
     const strip = deps.imageStrip
     strip.replaceChildren()
-    for (const img of session.images) {
+    for (const image of session.images) {
       const chip = document.createElement('figure')
       chip.className = 'img-chip'
       const el = document.createElement('img')
-      el.src = img.dataUrl
-      el.alt = img.name
-      el.title = img.name
-      const x = document.createElement('button')
-      x.type = 'button'
-      x.className = 'img-chip-x'
-      x.title = 'Remove image'
-      x.setAttribute('aria-label', 'Remove image')
-      x.textContent = '×'
-      x.addEventListener('click', () => {
-        session.images = session.images.filter((i) => i !== img)
+      el.src = image.dataUrl
+      el.alt = image.name
+      el.title = image.name
+      const removeButton = document.createElement('button')
+      removeButton.type = 'button'
+      removeButton.className = 'img-chip-x'
+      removeButton.title = 'Remove image'
+      removeButton.setAttribute('aria-label', 'Remove image')
+      removeButton.textContent = '×'
+      removeButton.addEventListener('click', () => {
+        session.images = session.images.filter((otherImage) => otherImage !== image)
         renderStrip(session)
         deps.persist()
       })
-      chip.append(el, x)
+      chip.append(el, removeButton)
       strip.appendChild(chip)
     }
     strip.hidden = session.images.length === 0
   }
 
-  /** Read, downscale and stage image files on the active session. */
   async function attachFiles(files: File[]): Promise<void> {
     const session = deps.session()
     const room = MAX_PENDING_IMAGES - session.images.length
@@ -81,8 +67,8 @@ export function createImageStager(deps: ImageStagerDeps) {
     let added = 0
     for (const file of files.slice(0, room)) {
       try {
-        const img = await downscaleImage(file)
-        session.images.push(img)
+        const image = await downscaleImage(file)
+        session.images.push(image)
         added += 1
       } catch (err) {
         deps.toast(`${file.name || 'Image'}: ${(err as Error).message}`, 'err')

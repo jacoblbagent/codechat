@@ -157,6 +157,7 @@
               <div class="menu-pop is-hidden" id="file-menu" role="menu" aria-label="File">
                 <button class="menu-item" role="menuitem" data-command="new-file">New File…<kbd>Ctrl+Alt+N</kbd></button>
                 <button class="menu-item" role="menuitem" data-command="new-folder">New Folder…<kbd>Ctrl+Alt+F</kbd></button>
+                <button class="menu-item" role="menuitem" data-command="new-window">New Window</button>
                 <div class="menu-sep" role="separator"></div>
                 <button class="menu-item" role="menuitem" data-command="open-folder">Open Folder…<kbd>Ctrl+Alt+O</kbd></button>
                 <button class="menu-item" role="menuitem" data-command="add-folder">Add Folder to Workspace…</button>
@@ -240,7 +241,10 @@
         <aside class="sidebar" aria-label="Side bar">
           <section class="view" data-view-panel="explorer">
             <div class="view-head">
-              <span class="view-title" id="explorer-title">Explorer</span>
+              <div class="view-head-left">
+                <span class="view-title" id="explorer-title">Explorer</span>
+                <span class="selection-count" id="selection-count" hidden></span>
+              </div>
               <span class="view-actions">
                 <button class="mini-btn" id="btn-open-folder" title="Open Folder" aria-label="Open folder">Open</button>
                 <button class="mini-btn" id="btn-new-folder" title="New Folder (Ctrl+Alt+F)" aria-label="New folder">

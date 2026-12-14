@@ -1,92 +1,73 @@
 import { normRef } from './helpers'
+import type { MentionPickerDeps, MentionState } from './types'
 
-export interface MentionPickerDeps {
-  input: HTMLTextAreaElement
-  listPaths(): string[]
-  fileExists(path: string): boolean
-  /** Called after a path is accepted, so the composer can grow. */
-  onAccept?(): void
-}
-
-interface MentionState {
-  /** Index of the '@' in the input value. */
-  start: number
-  query: string
-  index: number
-  matches: string[]
-  el: HTMLDivElement
-}
-
-/** The @-mention picker over the composer. Owns its popup element and state. */
 export function createMentionPicker(deps: MentionPickerDeps) {
   let state: MentionState | null = null
 
-  /** The `@token` immediately before the caret, if any. */
   function token(): { start: number; query: string } | null {
     const value = deps.input.value
     const caret = deps.input.selectionStart ?? value.length
-    const m = /(^|\s)@([A-Za-z0-9_./-]*)$/.exec(value.slice(0, caret))
-    if (!m) return null
-    return { start: caret - m[2].length - 1, query: m[2] }
+    const match = /(^|\s)@([A-Za-z0-9_./-]*)$/.exec(value.slice(0, caret))
+    if (!match) return null
+    return { start: caret - match[2].length - 1, query: match[2] }
   }
 
   function candidates(query: string): string[] {
-    const q = query.toLowerCase()
-    const score = (p: string): number => {
-      const base = p.slice(p.lastIndexOf('/') + 1).toLowerCase()
-      if (base.startsWith(q)) return 0
-      if (base.includes(q)) return 1
-      if (p.toLowerCase().includes(q)) return 2
+    const lowerQuery = query.toLowerCase()
+    const score = (path: string): number => {
+      const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+      if (base.startsWith(lowerQuery)) return 0
+      if (base.includes(lowerQuery)) return 1
+      if (path.toLowerCase().includes(lowerQuery)) return 2
       return -1
     }
     return deps
       .listPaths()
-      .filter((p) => !p.split('/').some((seg) => seg === 'node_modules' || seg === '.git'))
-      .map((p) => ({ p, s: q ? score(p) : 2 }))
-      .filter((x) => x.s >= 0)
-      .sort((a, b) => a.s - b.s || a.p.localeCompare(b.p))
+      .filter((path) => !path.split('/').some((seg) => seg === 'node_modules' || seg === '.git'))
+      .map((path) => ({ p: path, s: lowerQuery ? score(path) : 2 }))
+      .filter((entry) => entry.s >= 0)
+      .sort((left, right) => left.s - right.s || left.p.localeCompare(right.p))
       .slice(0, 12)
-      .map((x) => x.p)
+      .map((entry) => entry.p)
   }
 
   function renderPop(): void {
-    const m = state
-    if (!m) return
+    const pickerState = state
+    if (!pickerState) return
     const rect = deps.input.getBoundingClientRect()
-    m.el.style.left = `${Math.round(rect.left)}px`
-    m.el.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`
-    m.el.style.width = `${Math.round(Math.min(rect.width, 520))}px`
-    m.el.replaceChildren(
-      ...m.matches.map((path, i) => {
+    pickerState.el.style.left = `${Math.round(rect.left)}px`
+    pickerState.el.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`
+    pickerState.el.style.width = `${Math.round(Math.min(rect.width, 520))}px`
+    pickerState.el.replaceChildren(
+      ...pickerState.matches.map((path, itemIndex) => {
         const item = document.createElement('button')
         item.type = 'button'
-        item.className = `mention-item${i === m.index ? ' is-active' : ''}`
+        item.className = `mention-item${itemIndex === pickerState.index ? ' is-active' : ''}`
         item.dataset.path = path
         item.setAttribute('role', 'option')
-        item.setAttribute('aria-selected', String(i === m.index))
+        item.setAttribute('aria-selected', String(itemIndex === pickerState.index))
         const base = path.slice(path.lastIndexOf('/') + 1)
-        const dir = path.slice(0, path.length - base.length)
+        const directory = path.slice(0, path.length - base.length)
         const name = document.createElement('span')
         name.className = 'mention-name'
         name.textContent = base
         const dirEl = document.createElement('span')
         dirEl.className = 'mention-dir'
-        dirEl.textContent = dir
+        dirEl.textContent = directory
         item.append(name, dirEl)
         return item
       }),
     )
   }
 
-  /** Replace the in-progress `@query` with the chosen path and close. */
   function accept(path: string): void {
-    const m = state
+    const pickerState = state
     const input = deps.input
-    if (!m) return
+    if (!pickerState) return
     const caret = input.selectionStart ?? input.value.length
-    input.value = `${input.value.slice(0, m.start)}@${path} ${input.value.slice(caret)}`
-    const pos = m.start + path.length + 2
-    input.setSelectionRange(pos, pos)
+    input.value = `${input.value.slice(0, pickerState.start)}@${path} ${input.value.slice(caret)}`
+    const caretPos = pickerState.start + path.length + 2
+    input.setSelectionRange(caretPos, caretPos)
     close()
     deps.onAccept?.()
     input.focus()
@@ -97,7 +78,6 @@ export function createMentionPicker(deps: MentionPickerDeps) {
     state = null
   }
 
-  /** Recompute the picker from the input value; open, refresh or close it. */
   function update(): void {
     const current = token()
     if (!current) {
@@ -114,7 +94,6 @@ export function createMentionPicker(deps: MentionPickerDeps) {
       el.className = 'mention-pop'
       el.setAttribute('role', 'listbox')
       el.setAttribute('aria-label', 'Reference a file')
-      // Keep focus in the textarea; the click still lands via mousedown.
       el.addEventListener('mousedown', (e) => e.preventDefault())
       el.addEventListener('click', (e) => {
         const item = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
@@ -131,20 +110,19 @@ export function createMentionPicker(deps: MentionPickerDeps) {
     renderPop()
   }
 
-  /** Arrow keys / Enter / Tab / Escape while the picker is open. True when handled. */
   function handleKey(e: KeyboardEvent): boolean {
-    const m = state
-    if (!m) return false
+    const pickerState = state
+    if (!pickerState) return false
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault()
       const delta = e.key === 'ArrowDown' ? 1 : -1
-      m.index = (m.index + delta + m.matches.length) % m.matches.length
+      pickerState.index = (pickerState.index + delta + pickerState.matches.length) % pickerState.matches.length
       renderPop()
       return true
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault()
-      accept(m.matches[m.index])
+      accept(pickerState.matches[pickerState.index])
       return true
     }
     if (e.key === 'Escape') {
@@ -158,16 +136,15 @@ export function createMentionPicker(deps: MentionPickerDeps) {
   return { update, handleKey, close }
 }
 
-/** Workspace paths referenced as @path in a message, existing ones only. */
-export function mentionedPaths(raw: string, fileExists: (p: string) => boolean): string[] {
-  const out: string[] = []
+export function mentionedPaths(rawText: string, fileExists: (path: string) => boolean): string[] {
+  const paths: string[] = []
   const seen = new Set<string>()
-  for (const m of raw.matchAll(/(?:^|\s)@([A-Za-z0-9_./-]+)/g)) {
-    const p = normRef(m[1])
-    if (!p || seen.has(p) || !fileExists(p)) continue
-    seen.add(p)
-    out.push(p)
-    if (out.length >= 5) break
+  for (const match of rawText.matchAll(/(?:^|\s)@([A-Za-z0-9_./-]+)/g)) {
+    const path = normRef(match[1])
+    if (!path || seen.has(path) || !fileExists(path)) continue
+    seen.add(path)
+    paths.push(path)
+    if (paths.length >= 5) break
   }
-  return out
+  return paths
 }

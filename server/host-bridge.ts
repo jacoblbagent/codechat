@@ -89,50 +89,50 @@ export function confineToRoot(root: string, input: string): string {
 }
 
 function hasBinaryExtension(name: string): boolean {
-  const dot = name.lastIndexOf('.')
-  return dot >= 0 && BINARY_EXT.has(name.slice(dot + 1).toLowerCase())
+  const dotIndex = name.lastIndexOf('.')
+  return dotIndex >= 0 && BINARY_EXT.has(name.slice(dotIndex + 1).toLowerCase())
 }
 
 function looksBinaryContent(text: string): boolean {
   return text.includes('\u0000')
 }
 
-function readJsonBody(req: IncomingMessage): Promise<any> {
+function readJsonBody(request: IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
-    req.on('data', (chunk: Buffer) => {
+    request.on('data', (chunk: Buffer) => {
       size += chunk.length
       if (size > MAX_TOTAL) {
         reject(Object.assign(new Error('Request body too large'), { status: 413 }))
-        req.destroy()
+        request.destroy()
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8')
-      if (!raw) return resolve({})
+    request.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8')
+      if (!rawBody) return resolve({})
       try {
-        resolve(JSON.parse(raw))
+        resolve(JSON.parse(rawBody))
       } catch {
         reject(Object.assign(new Error('Body must be JSON'), { status: 400 }))
       }
     })
-    req.on('error', reject)
+    request.on('error', reject)
   })
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(payload)
+  response.statusCode = status
+  response.setHeader('Content-Type', 'application/json; charset=utf-8')
+  response.setHeader('Cache-Control', 'no-store')
+  response.end(payload)
 }
 
 /** Walk a folder on this host, skipping what the editor could not use anyway. */
-async function readFolderTree(root: string, dir: string): Promise<{ files: TreeFile[]; skipped: number; skippedDirs: string[] }> {
+async function readFolderTree(root: string, directoryPath: string): Promise<{ files: TreeFile[]; skipped: number; skippedDirs: string[] }> {
   const files: TreeFile[] = []
   const skippedDirs: string[] = []
   let skipped = 0
@@ -151,7 +151,7 @@ async function readFolderTree(root: string, dir: string): Promise<{ files: TreeF
         skipped++
         continue
       }
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
       if (entry.isSymbolicLink()) {
         skipped++
         continue
@@ -159,11 +159,11 @@ async function readFolderTree(root: string, dir: string): Promise<{ files: TreeF
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) {
           // Remember node_modules locations so the client can lazy-load them.
-          if (entry.name === 'node_modules') skippedDirs.push(rel)
+          if (entry.name === 'node_modules') skippedDirs.push(relativePath)
           skipped++
           continue
         }
-        await walk(path.join(current, entry.name), rel)
+        await walk(path.join(current, entry.name), relativePath)
         continue
       }
       if (!entry.isFile()) {
@@ -173,7 +173,7 @@ async function readFolderTree(root: string, dir: string): Promise<{ files: TreeF
       const full = path.join(current, entry.name)
       if (hasBinaryExtension(entry.name)) {
         // Binary files are listed but not read — the client shows them dimmed.
-        files.push({ path: rel, content: '', binary: true })
+        files.push({ path: relativePath, content: '', binary: true })
         continue
       }
       try {
@@ -184,18 +184,18 @@ async function readFolderTree(root: string, dir: string): Promise<{ files: TreeF
         }
         const content = await fsp.readFile(full, 'utf8')
         if (looksBinaryContent(content)) {
-          files.push({ path: rel, content: '', binary: true })
+          files.push({ path: relativePath, content: '', binary: true })
           continue
         }
         total += content.length
-        files.push({ path: rel, content })
+        files.push({ path: relativePath, content })
       } catch {
         skipped++
       }
     }
   }
 
-  await walk(dir, '')
+  await walk(directoryPath, '')
   return { files, skipped, skippedDirs }
 }
 
@@ -205,7 +205,7 @@ async function readFolderTree(root: string, dir: string): Promise<{ files: TreeF
  * demand. Unlike readFolderTree this descends into node_modules itself, but still
  * skips the other noise dirs and never follows symlinks.
  */
-async function walkFilePaths(root: string, dir: string): Promise<{ files: Array<{ path: string; binary?: boolean }>; skipped: number; truncated: boolean }> {
+async function walkFilePaths(root: string, directoryPath: string): Promise<{ files: Array<{ path: string; binary?: boolean }>; skipped: number; truncated: boolean }> {
   const files: Array<{ path: string; binary?: boolean }> = []
   let skipped = 0
   let truncated = false
@@ -223,7 +223,7 @@ async function walkFilePaths(root: string, dir: string): Promise<{ files: Array<
         truncated = true
         return
       }
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
       if (entry.isSymbolicLink()) {
         skipped++
         continue
@@ -233,19 +233,19 @@ async function walkFilePaths(root: string, dir: string): Promise<{ files: Array<
           skipped++
           continue
         }
-        await walk(path.join(current, entry.name), rel)
+        await walk(path.join(current, entry.name), relativePath)
         continue
       }
       if (!entry.isFile()) {
         skipped++
         continue
       }
-      const ext = path.extname(entry.name).slice(1).toLowerCase()
-      if (BINARY_EXT.has(ext)) files.push({ path: rel, binary: true })
-      else files.push({ path: rel })
+      const extension = path.extname(entry.name).slice(1).toLowerCase()
+      if (BINARY_EXT.has(extension)) files.push({ path: relativePath, binary: true })
+      else files.push({ path: relativePath })
     }
   }
-  await walk(dir, '')
+  await walk(directoryPath, '')
   return { files, skipped, truncated }
 }
 
@@ -258,8 +258,8 @@ async function walkFilePaths(root: string, dir: string): Promise<{ files: Array<
 
 const GIT_TIMEOUT = 20000
 
-async function runGit(dir: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileP('git', ['-C', dir, ...args], {
+async function runGit(directoryPath: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileP('git', ['-C', directoryPath, ...args], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     timeout: GIT_TIMEOUT,
@@ -268,39 +268,39 @@ async function runGit(dir: string, args: string[]): Promise<string> {
 }
 
 /** `git show <spec>` that reports a missing object as null instead of throwing. */
-async function gitShowOrNull(top: string, spec: string): Promise<string | null> {
+async function gitShowOrNull(topLevelPath: string, spec: string): Promise<string | null> {
   try {
-    return await runGit(top, ['show', spec])
+    return await runGit(topLevelPath, ['show', spec])
   } catch {
     return null
   }
 }
 
 /** The repository toplevel for a directory, or null when it is not in one. */
-async function gitToplevel(dir: string): Promise<string | null> {
+async function gitToplevel(directoryPath: string): Promise<string | null> {
   try {
-    const top = (await runGit(dir, ['rev-parse', '--show-toplevel'])).trim()
-    return top || null
+    const topLevelPath = (await runGit(directoryPath, ['rev-parse', '--show-toplevel'])).trim()
+    return topLevelPath || null
   } catch {
     return null
   }
 }
 
 /** A client-supplied file path resolved inside `dir`, or a 400 error. */
-function confineRelativePath(dir: string, rel: string): string {
-  if (!rel || path.isAbsolute(rel)) {
+function confineRelativePath(directoryPath: string, relativePath: string): string {
+  if (!relativePath || path.isAbsolute(relativePath)) {
     throw Object.assign(new Error('file must be a relative path'), { status: 400 })
   }
-  const abs = path.resolve(dir, rel)
-  if (!pathWithinRoot(dir, abs)) {
+  const absolutePath = path.resolve(directoryPath, relativePath)
+  if (!pathWithinRoot(directoryPath, absolutePath)) {
     throw Object.assign(new Error('file escapes the workspace'), { status: 400 })
   }
-  return abs
+  return absolutePath
 }
 
 /** Relative, posix-separated path of `abs` inside the repo toplevel. */
-function repoRelativePath(top: string, abs: string): string {
-  return path.relative(top, abs).split(path.sep).join('/')
+function repoRelativePath(topLevelPath: string, absolutePath: string): string {
+  return path.relative(topLevelPath, absolutePath).split(path.sep).join('/')
 }
 
 interface GitFileEntry {
@@ -312,21 +312,21 @@ interface GitFileEntry {
 }
 
 /** Parse `git status --porcelain=v1 --branch -z` into branch info and entries. */
-function parseGitStatus(raw: string): {
+function parseGitStatus(rawStatus: string): {
   branch: string
   upstream: string
   ahead: number
   behind: number
   entries: Array<{ xy: string; path: string; origPath?: string }>
 } {
-  const tokens = raw.split('\0')
+  const tokens = rawStatus.split('\0')
   let branch = ''
   let upstream = ''
   let ahead = 0
   let behind = 0
   const entries: Array<{ xy: string; path: string; origPath?: string }> = []
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
     if (!token) continue
     if (token.startsWith('## ')) {
       // `main`, `main...origin/main`, `main...origin/main [ahead 2, behind 1]`,
@@ -341,98 +341,98 @@ function parseGitStatus(raw: string): {
       if (noCommits) {
         branch = noCommits[1]
       } else {
-        const sep = head.indexOf('...')
-        if (sep >= 0) {
-          branch = head.slice(0, sep)
-          upstream = head.slice(sep + 3)
+        const separator = head.indexOf('...')
+        if (separator >= 0) {
+          branch = head.slice(0, separator)
+          upstream = head.slice(separator + 3)
         } else {
           branch = head
         }
       }
       continue
     }
-    const xy = token.slice(0, 2)
-    let p = token.slice(3)
+    const xyCode = token.slice(0, 2)
+    let pathName = token.slice(3)
     let origPath: string | undefined
-    if (xy.includes('R') || xy.includes('C')) {
-      origPath = tokens[++i]
+    if (xyCode.includes('R') || xyCode.includes('C')) {
+      origPath = tokens[++index]
     }
-    entries.push({ xy, path: p, origPath })
+    entries.push({ xy: xyCode, path: pathName, origPath })
   }
   return { branch, upstream, ahead, behind, entries }
 }
 
 /** Parse `git diff [--cached] --numstat -z` into per-path added/removed counts. */
-function parseGitNumstat(raw: string): Map<string, { added: number; removed: number }> {
-  const map = new Map<string, { added: number; removed: number }>()
-  const tokens = raw.split('\0')
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]
+function parseGitNumstat(rawNumstat: string): Map<string, { added: number; removed: number }> {
+  const numstatMap = new Map<string, { added: number; removed: number }>()
+  const tokens = rawNumstat.split('\0')
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
     if (!token) continue
-    const m = token.match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/)
-    if (!m) continue
-    let p = m[3]
-    if (p === '') {
+    const match = token.match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/)
+    if (!match) continue
+    let pathName = match[3]
+    if (pathName === '') {
       // Rename: `added\tremoved\t\0old\0new\0`
-      i++ // old path
-      p = tokens[++i] ?? ''
+      index++ // old path
+      pathName = tokens[++index] ?? ''
     }
-    map.set(p, {
-      added: m[1] === '-' ? 0 : Number(m[1]),
-      removed: m[2] === '-' ? 0 : Number(m[2]),
+    numstatMap.set(pathName, {
+      added: match[1] === '-' ? 0 : Number(match[1]),
+      removed: match[2] === '-' ? 0 : Number(match[2]),
     })
   }
-  return map
+  return numstatMap
 }
 
 export async function handleHostRequest(
-  req: IncomingMessage,
-  res: ServerResponse,
-  url: URL,
+  request: IncomingMessage,
+  response: ServerResponse,
+  requestUrl: URL,
   action: string,
 ): Promise<boolean> {
   const root = resolveSharedRoot()
 
   switch (action) {
     case 'info': {
-      sendJson(res, 200, { root, name: path.basename(root) || root, home: root })
+      sendJson(response, 200, { root, name: path.basename(root) || root, home: root })
       return true
     }
 
     case 'list': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const entries = await fsp.readdir(dir, { withFileTypes: true })
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const entries = await fsp.readdir(directoryPath, { withFileTypes: true })
       const dirs = entries
         .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-        .map((entry) => ({ name: entry.name, path: path.join(dir, entry.name) }))
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-      sendJson(res, 200, { path: dir, parent: pathWithinRoot(root, dir) && dir !== root ? path.dirname(dir) : null, entries: dirs })
+        .map((entry) => ({ name: entry.name, path: path.join(directoryPath, entry.name) }))
+        .sort((firstEntry, secondEntry) => firstEntry.name.localeCompare(secondEntry.name, undefined, { numeric: true }))
+      sendJson(response, 200, { path: directoryPath, parent: pathWithinRoot(root, directoryPath) && directoryPath !== root ? path.dirname(directoryPath) : null, entries: dirs })
       return true
     }
 
     case 'tree': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const { files, skipped, skippedDirs } = await readFolderTree(root, dir)
-      sendJson(res, 200, { root: dir, name: path.basename(dir) || dir, files, skipped, skippedDirs })
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const { files, skipped, skippedDirs } = await readFolderTree(root, directoryPath)
+      sendJson(response, 200, { root: directoryPath, name: path.basename(directoryPath) || directoryPath, files, skipped, skippedDirs })
       return true
     }
 
     case 'paths': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const { files, skipped, truncated } = await walkFilePaths(root, dir)
-      sendJson(res, 200, { root: dir, name: path.basename(dir) || dir, files, skipped, truncated })
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const { files, skipped, truncated } = await walkFilePaths(root, directoryPath)
+      sendJson(response, 200, { root: directoryPath, name: path.basename(directoryPath) || directoryPath, files, skipped, truncated })
       return true
     }
 
     case 'read': {
-      const file = confineToRoot(root, url.searchParams.get('path') || '')
+      const file = confineToRoot(root, requestUrl.searchParams.get('path') || '')
       const info = await fsp.stat(file)
       if (!info.isFile()) throw Object.assign(new Error('Not a file'), { status: 400 })
       if (info.size > MAX_FILE) throw Object.assign(new Error('File is too large to open'), { status: 413 })
-      res.statusCode = 200
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-      res.setHeader('Cache-Control', 'no-store')
-      res.end(await fsp.readFile(file, 'utf8'))
+      response.statusCode = 200
+      response.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      response.setHeader('Cache-Control', 'no-store')
+      response.end(await fsp.readFile(file, 'utf8'))
       return true
     }
 
@@ -444,21 +444,21 @@ export async function handleHostRequest(
      * `.git` above it falls back to its own directory.
      */
     case 'open': {
-      const file = confineToRoot(root, url.searchParams.get('path') || '')
+      const file = confineToRoot(root, requestUrl.searchParams.get('path') || '')
       const info = await fsp.stat(file)
       if (!info.isFile()) throw Object.assign(new Error('Not a file'), { status: 400 })
       let repo = path.dirname(file)
-      for (let dir = path.dirname(file); pathWithinRoot(root, dir); dir = path.dirname(dir)) {
+      for (let directoryPath = path.dirname(file); pathWithinRoot(root, directoryPath); directoryPath = path.dirname(directoryPath)) {
         // A .git at the bridge root itself (home is a repo on this box) is not a
         // project — stop there and hand back the file's own folder instead of
         // loading the whole home tree as the workspace.
-        if (dir !== root && existsSync(path.join(dir, '.git'))) {
-          repo = dir
+        if (directoryPath !== root && existsSync(path.join(directoryPath, '.git'))) {
+          repo = directoryPath
           break
         }
-        if (dir === root) break
+        if (directoryPath === root) break
       }
-      sendJson(res, 200, {
+      sendJson(response, 200, {
         file,
         root: repo,
         path: path.relative(repo, file).split(path.sep).join('/'),
@@ -467,36 +467,36 @@ export async function handleHostRequest(
     }
 
     case 'write': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
       const file = confineToRoot(root, String(body.path ?? ''))
       if (typeof body.content !== 'string') throw Object.assign(new Error('content must be a string'), { status: 400 })
       await fsp.mkdir(path.dirname(file), { recursive: true })
       await fsp.writeFile(file, body.content, 'utf8')
-      sendJson(res, 200, { path: file, bytes: Buffer.byteLength(body.content) })
+      sendJson(response, 200, { path: file, bytes: Buffer.byteLength(body.content) })
       return true
     }
 
     case 'mkdir': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
-      const dir = confineToRoot(root, String(body.path ?? ''))
-      await fsp.mkdir(dir, { recursive: true })
-      sendJson(res, 200, { path: dir })
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
+      const directoryPath = confineToRoot(root, String(body.path ?? ''))
+      await fsp.mkdir(directoryPath, { recursive: true })
+      sendJson(response, 200, { path: directoryPath })
       return true
     }
 
     // Deleting a file only. A folder goes through the browser's own handle when
     // one exists; a recursive rm from here would be too easy to aim badly.
     case 'delete': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
       const file = confineToRoot(root, String(body.path ?? ''))
       if (file === root) throw Object.assign(new Error('Refusing to delete the root'), { status: 400 })
       const info = await fsp.stat(file)
       if (info.isDirectory()) throw Object.assign(new Error('Only files can be deleted'), { status: 400 })
       await fsp.unlink(file)
-      sendJson(res, 200, { path: file })
+      sendJson(response, 200, { path: file })
       return true
     }
 
@@ -506,23 +506,23 @@ export async function handleHostRequest(
      * overwrite an existing entry and refuses to move the root.
      */
     case 'rename': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
       const from = confineToRoot(root, String(body.from ?? ''))
-      const to = confineToRoot(root, String(body.to ?? ''))
-      if (from === root || to === root) throw Object.assign(new Error('Refusing to rename the root'), { status: 400 })
-      if (path.dirname(from) !== path.dirname(to)) {
+      const toPath = confineToRoot(root, String(body.to ?? ''))
+      if (from === root || toPath === root) throw Object.assign(new Error('Refusing to rename the root'), { status: 400 })
+      if (path.dirname(from) !== path.dirname(toPath)) {
         throw Object.assign(new Error('Rename must stay in the same folder'), { status: 400 })
       }
       // No overwrite — fail before touching anything.
       try {
-        await fsp.lstat(to)
+        await fsp.lstat(toPath)
         throw Object.assign(new Error('An entry with that name already exists'), { status: 409 })
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       }
-      await fsp.rename(from, to)
-      sendJson(res, 200, { from, to })
+      await fsp.rename(from, toPath)
+      sendJson(response, 200, { from, to: toPath })
       return true
     }
 
@@ -530,44 +530,44 @@ export async function handleHostRequest(
     // different origins with separate localStorage; this file is the bridge).
     case 'sessions': {
       const file = path.join(root, '.codechat', 'sessions.json')
-      if (req.method === 'GET') {
+      if (request.method === 'GET') {
         try {
-          const raw = await fsp.readFile(file, 'utf8')
-          res.statusCode = 200
-          res.setHeader('Content-Type', 'application/json; charset=utf-8')
-          res.setHeader('Cache-Control', 'no-store')
-          res.end(raw)
+          const rawSessions = await fsp.readFile(file, 'utf8')
+          response.statusCode = 200
+          response.setHeader('Content-Type', 'application/json; charset=utf-8')
+          response.setHeader('Cache-Control', 'no-store')
+          response.end(rawSessions)
         } catch {
-          sendJson(res, 200, null)
+          sendJson(response, 200, null)
         }
         return true
       }
-      if (req.method === 'POST') {
-        const body = await readJsonBody(req)
+      if (request.method === 'POST') {
+        const body = await readJsonBody(request)
         if (!body || typeof body !== 'object' || !Array.isArray(body.sessions)) {
           throw Object.assign(new Error('Body must be a state object with a sessions array'), { status: 400 })
         }
         await fsp.mkdir(path.dirname(file), { recursive: true })
-        const tmp = `${file}.tmp`
-        await fsp.writeFile(tmp, JSON.stringify(body), 'utf8')
-        await fsp.rename(tmp, file)
-        sendJson(res, 200, { ok: true })
+        const tempPath = `${file}.tmp`
+        await fsp.writeFile(tempPath, JSON.stringify(body), 'utf8')
+        await fsp.rename(tempPath, file)
+        sendJson(response, 200, { ok: true })
         return true
       }
       throw Object.assign(new Error('GET or POST required'), { status: 405 })
     }
 
     case 'git-status': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const top = await gitToplevel(dir)
-      if (!top) {
-        sendJson(res, 200, { repo: false })
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) {
+        sendJson(response, 200, { repo: false })
         return true
       }
       const [statusRaw, stagedStat, worktreeStat] = await Promise.all([
-        runGit(top, ['status', '--porcelain=v1', '--branch', '-z']),
-        runGit(top, ['diff', '--cached', '--numstat', '-z']),
-        runGit(top, ['diff', '--numstat', '-z']),
+        runGit(topLevelPath, ['status', '--porcelain=v1', '--branch', '-z']),
+        runGit(topLevelPath, ['diff', '--cached', '--numstat', '-z']),
+        runGit(topLevelPath, ['diff', '--numstat', '-z']),
       ])
       const { branch, upstream, ahead, behind, entries } = parseGitStatus(statusRaw)
       const stagedNum = parseGitNumstat(stagedStat)
@@ -576,28 +576,28 @@ export async function handleHostRequest(
       const unstaged: GitFileEntry[] = []
       const untracked: GitFileEntry[] = []
       for (const entry of entries) {
-        const x = entry.xy[0]
-        const y = entry.xy[1]
+        const xStatus = entry.xy[0]
+        const yStatus = entry.xy[1]
         if (entry.xy === '??') {
           untracked.push({ path: entry.path, status: 'U', added: 0, removed: 0 })
           continue
         }
-        if (x !== ' ' && x !== '.') {
-          const num = stagedNum.get(entry.path) ?? { added: 0, removed: 0 }
-          staged.push({ path: entry.path, origPath: entry.origPath, status: x, ...num })
+        if (xStatus !== ' ' && xStatus !== '.') {
+          const numStats = stagedNum.get(entry.path) ?? { added: 0, removed: 0 }
+          staged.push({ path: entry.path, origPath: entry.origPath, status: xStatus, ...numStats })
         }
-        if (y !== ' ' && y !== '.') {
-          const num = worktreeNum.get(entry.path) ?? { added: 0, removed: 0 }
-          unstaged.push({ path: entry.path, origPath: entry.origPath, status: y, ...num })
+        if (yStatus !== ' ' && yStatus !== '.') {
+          const numStats = worktreeNum.get(entry.path) ?? { added: 0, removed: 0 }
+          unstaged.push({ path: entry.path, origPath: entry.origPath, status: yStatus, ...numStats })
         }
       }
-      const byPath = (a: GitFileEntry, b: GitFileEntry) => a.path.localeCompare(b.path)
+      const byPath = (fileEntryA: GitFileEntry, fileEntryB: GitFileEntry) => fileEntryA.path.localeCompare(fileEntryB.path)
       staged.sort(byPath)
       unstaged.sort(byPath)
       untracked.sort(byPath)
-      sendJson(res, 200, {
+      sendJson(response, 200, {
         repo: true,
-        root: top,
+        root: topLevelPath,
         branch,
         upstream,
         ahead,
@@ -612,108 +612,108 @@ export async function handleHostRequest(
     // The two sides of a diff, as text. `staged=1` compares HEAD against the
     // index; otherwise the index against the working tree.
     case 'git-file': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const top = await gitToplevel(dir)
-      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
-      const rel = String(url.searchParams.get('file') || '')
-      if (!rel || path.isAbsolute(rel) || rel.split('/').includes('..')) {
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      const relativePath = String(requestUrl.searchParams.get('file') || '')
+      if (!relativePath || path.isAbsolute(relativePath) || relativePath.split('/').includes('..')) {
         throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
       }
-      const staged = url.searchParams.get('staged') === '1'
-      const orig = String(url.searchParams.get('orig') || '')
+      const staged = requestUrl.searchParams.get('staged') === '1'
+      const orig = String(requestUrl.searchParams.get('orig') || '')
       if (orig && (path.isAbsolute(orig) || orig.split('/').includes('..'))) {
         throw Object.assign(new Error('orig must be a repo-relative path'), { status: 400 })
       }
       let original: string
       let modified: string
       if (staged) {
-        original = (await gitShowOrNull(top, `HEAD:${orig || rel}`)) ?? ''
-        modified = (await gitShowOrNull(top, `:${rel}`)) ?? ''
+        original = (await gitShowOrNull(topLevelPath, `HEAD:${orig || relativePath}`)) ?? ''
+        modified = (await gitShowOrNull(topLevelPath, `:${relativePath}`)) ?? ''
       } else {
-        original = (await gitShowOrNull(top, `:${rel}`)) ?? ''
-        const abs = path.join(top, rel)
+        original = (await gitShowOrNull(topLevelPath, `:${relativePath}`)) ?? ''
+        const absolutePath = path.join(topLevelPath, relativePath)
         try {
-          const info = await fsp.stat(abs)
-          modified = info.isFile() && info.size <= MAX_FILE * 4 ? await fsp.readFile(abs, 'utf8') : ''
+          const info = await fsp.stat(absolutePath)
+          modified = info.isFile() && info.size <= MAX_FILE * 4 ? await fsp.readFile(absolutePath, 'utf8') : ''
         } catch {
           modified = '' // deleted in the working tree
         }
       }
       if (looksBinaryContent(original) || looksBinaryContent(modified)) {
-        sendJson(res, 200, { binary: true, original: '', modified: '' })
+        sendJson(response, 200, { binary: true, original: '', modified: '' })
         return true
       }
-      sendJson(res, 200, { binary: false, original, modified })
+      sendJson(response, 200, { binary: false, original, modified })
       return true
     }
 
     case 'git-log': {
-      const dir = confineToRoot(root, url.searchParams.get('path') || '')
-      const top = await gitToplevel(dir)
-      if (!top) {
-        sendJson(res, 200, { commits: [] })
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) {
+        sendJson(response, 200, { commits: [] })
         return true
       }
-      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 30, 1), 100)
-      let out = ''
+      const limit = Math.min(Math.max(Number(requestUrl.searchParams.get('limit')) || 30, 1), 100)
+      let outText = ''
       try {
-        out = await runGit(top, ['log', `-n`, String(limit), '--pretty=format:%h%x00%s%x00%at'])
+        outText = await runGit(topLevelPath, ['log', `-n`, String(limit), '--pretty=format:%h%x00%s%x00%at'])
       } catch {
-        out = '' // no commits yet
+        outText = '' // no commits yet
       }
-      const commits = out
+      const commits = outText
         .split('\n')
         .filter(Boolean)
         .map((line) => {
-          const [id, subject, at] = line.split('\0')
-          return { id, subject: subject ?? '', at: Number(at) * 1000 }
+          const [commitId, subject, commitAt] = line.split('\0')
+          return { id: commitId, subject: subject ?? '', at: Number(commitAt) * 1000 }
         })
-      sendJson(res, 200, { commits })
+      sendJson(response, 200, { commits })
       return true
     }
 
     case 'git-stage':
     case 'git-unstage': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
-      const dir = confineToRoot(root, String(body.path ?? ''))
-      const top = await gitToplevel(dir)
-      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
+      const directoryPath = confineToRoot(root, String(body.path ?? ''))
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) throw Object.assign(new Error('Not a git repository'), { status: 400 })
       const file = typeof body.file === 'string' && body.file ? String(body.file) : null
       const stage = action === 'git-stage'
       if (file) {
         if (path.isAbsolute(file) || file.split('/').includes('..')) {
           throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
         }
-        const target = path.join(top, file)
-        if (stage) await runGit(top, ['add', '--', target])
+        const target = path.join(topLevelPath, file)
+        if (stage) await runGit(topLevelPath, ['add', '--', target])
         else {
           try {
-            await runGit(top, ['restore', '--staged', '--', target])
+            await runGit(topLevelPath, ['restore', '--staged', '--', target])
           } catch {
-            await runGit(top, ['reset', '-q', '--', target])
+            await runGit(topLevelPath, ['reset', '-q', '--', target])
           }
         }
       } else {
-        if (stage) await runGit(top, ['add', '-A'])
+        if (stage) await runGit(topLevelPath, ['add', '-A'])
         else {
           try {
-            await runGit(top, ['restore', '--staged', '.'])
+            await runGit(topLevelPath, ['restore', '--staged', '.'])
           } catch {
-            await runGit(top, ['reset', '-q'])
+            await runGit(topLevelPath, ['reset', '-q'])
           }
         }
       }
-      sendJson(res, 200, { ok: true })
+      sendJson(response, 200, { ok: true })
       return true
     }
 
     case 'git-discard': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
-      const dir = confineToRoot(root, String(body.path ?? ''))
-      const top = await gitToplevel(dir)
-      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
+      const directoryPath = confineToRoot(root, String(body.path ?? ''))
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) throw Object.assign(new Error('Not a git repository'), { status: 400 })
       const file = String(body.file ?? '')
       if (!file || path.isAbsolute(file) || file.split('/').includes('..')) {
         throw Object.assign(new Error('file must be a repo-relative path'), { status: 400 })
@@ -721,29 +721,29 @@ export async function handleHostRequest(
       // Untracked files are not in any index — discarding one means deleting it,
       // which this route refuses to do.
       try {
-        await runGit(top, ['ls-files', '--error-unmatch', '--', path.join(top, file)])
+        await runGit(topLevelPath, ['ls-files', '--error-unmatch', '--', path.join(topLevelPath, file)])
       } catch {
         throw Object.assign(new Error('Untracked files cannot be restored — delete them manually'), { status: 400 })
       }
-      await runGit(top, ['restore', '--worktree', '--', path.join(top, file)])
-      sendJson(res, 200, { ok: true })
+      await runGit(topLevelPath, ['restore', '--worktree', '--', path.join(topLevelPath, file)])
+      sendJson(response, 200, { ok: true })
       return true
     }
 
     case 'git-commit': {
-      if (req.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
-      const body = await readJsonBody(req)
-      const dir = confineToRoot(root, String(body.path ?? ''))
-      const top = await gitToplevel(dir)
-      if (!top) throw Object.assign(new Error('Not a git repository'), { status: 400 })
+      if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
+      const body = await readJsonBody(request)
+      const directoryPath = confineToRoot(root, String(body.path ?? ''))
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) throw Object.assign(new Error('Not a git repository'), { status: 400 })
       const message = String(body.message ?? '').trim()
       if (!message) throw Object.assign(new Error('A commit needs a message'), { status: 400 })
       try {
-        const out = await runGit(top, ['commit', '-m', message])
-        sendJson(res, 200, { ok: true, output: out.trim() })
+        const commitOutput = await runGit(topLevelPath, ['commit', '-m', message])
+        sendJson(response, 200, { ok: true, output: commitOutput.trim() })
       } catch (err: any) {
         const detail = String(err?.stderr || err?.message || 'git commit failed').trim()
-        sendJson(res, 400, { error: detail.split('\n').slice(0, 4).join('\n') })
+        sendJson(response, 400, { error: detail.split('\n').slice(0, 4).join('\n') })
       }
       return true
     }
@@ -758,23 +758,23 @@ export function hostFsPlugin(): Plugin {
     name: 'codechat-host-fs',
     apply: 'serve',
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const raw = req.url ?? ''
+      server.middlewares.use((request, response, next) => {
+        const requestUrl = request.url ?? ''
         const base = server.config.base || '/'
-        const pathname = new URL(raw, 'http://localhost').pathname
+        const pathname = new URL(requestUrl, 'http://localhost').pathname
         const prefixes = [`${base.replace(/\/$/, '')}/api/host/`, '/api/host/']
-        const hit = prefixes.find((prefix) => pathname.startsWith(prefix))
-        if (!hit) return next()
+        const matchedPrefix = prefixes.find((prefix) => pathname.startsWith(prefix))
+        if (!matchedPrefix) return next()
 
-        const action = pathname.slice(hit.length).replace(/\/$/, '')
-        const url = new URL(raw, 'http://localhost')
-        void handleHostRequest(req, res, url, action).then(
+        const action = pathname.slice(matchedPrefix.length).replace(/\/$/, '')
+        const parsedUrl = new URL(requestUrl, 'http://localhost')
+        void handleHostRequest(request, response, parsedUrl, action).then(
           (handled) => {
-            if (!handled) sendJson(res, 404, { error: `Unknown host action: ${action}` })
+            if (!handled) sendJson(response, 404, { error: `Unknown host action: ${action}` })
           },
           (err: any) => {
             const status = typeof err?.status === 'number' ? err.status : 500
-            sendJson(res, status, { error: err?.message ?? 'Host filesystem error' })
+            sendJson(response, status, { error: err?.message ?? 'Host filesystem error' })
           },
         )
       })

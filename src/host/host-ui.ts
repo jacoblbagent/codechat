@@ -1,19 +1,8 @@
-/**
- * Markup for the dev-only "Open Folder on Host" picker.
- *
- * It is deliberately absent from index.html and injected at boot instead: a
- * static build has to contain no trace of the host bridge, so the published
- * page has no dialog, no menu entry and no command for it. Vite folds
- * `import.meta.env.DEV` to false in a build, which drops this module and its
- * strings from the bundle entirely (asserted by scripts/assert-static-clean.mjs).
- */
 
-/** File → Open Host Folder…, inserted after the plain Open Folder entry. */
 const MENU_ITEM =
   '<button class="menu-item" role="menuitem" data-command="open-host-folder" id="menu-open-host">' +
   'Open Host Folder…<kbd>Ctrl+O</kbd></button>'
 
-/** The picker overlay, inserted just before the toast stack. */
 const PICKER = `
     <div class="overlay is-hidden" id="host-open">
       <div class="palette host-picker" role="dialog" aria-modal="true" aria-label="Open folder on host">
@@ -39,8 +28,6 @@ const PICKER = `
     </div>
 `
 
-
-/** Row of recent-host-folder buttons, injected into the welcome screen. */
 const RECENT = `
   <div class="welcome-recent is-hidden" id="welcome-recent">
     <div class="welcome-recent-title">Recent folders</div>
@@ -48,8 +35,6 @@ const RECENT = `
   </div>
 `
 
-/** Picker styling, kept here for the same reason as the markup — nothing in a
- *  static build should even mention the dialog. Uses the app's CSS variables. */
 const PICKER_STYLES = `
 .welcome-recent { margin-top: 18px; text-align: left; }
 .welcome-recent-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-dim); margin-bottom: 8px; }
@@ -92,10 +77,6 @@ const PICKER_STYLES = `
 .host-actions .is-primary { color: var(--blue); border-color: var(--border-strong); }
 `
 
-/**
- * Add the picker to the page. Call before anything looks the elements up, so
- * the usual `els.*` handles resolve exactly as they would from static markup.
- */
 export function installHostUi(): void {
   const openFolder = document.querySelector<HTMLElement>('.menu-item[data-command="open-folder"]')
   openFolder?.insertAdjacentHTML('afterend', MENU_ITEM)

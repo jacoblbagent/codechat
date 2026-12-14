@@ -31,24 +31,24 @@ const MAX_SESSIONS = 8
  * embedded server the Electron shell runs). Handles only `/api/host/pty`
  * upgrades; everything else is left to the caller's own upgrade listeners.
  */
-export function attachPty(server: { on(event: 'upgrade', listener: (req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void): void }): void {
+export function attachPty(server: { on(event: 'upgrade', listener: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void): void }): void {
   let sessions = 0
   {
-      const wss = new WebSocketServer({ noServer: true })
+      const webSocketServer = new WebSocketServer({ noServer: true })
 
-      server.on('upgrade', (req, socket, head) => {
-        const url = new URL(req.url ?? '', 'http://localhost')
-        const pathname = url.pathname.replace(/\/+$/, '')
+      server.on('upgrade', (request, socket, head) => {
+        const wsUrl = new URL(request.url ?? '', 'http://localhost')
+        const pathname = wsUrl.pathname.replace(/\/+$/, '')
         // Accept both /api/host/pty and the base-prefixed /codechat/api/host/pty.
         if (!pathname.endsWith('/api/host/pty')) return // not ours — let Vite HMR handle it
 
         // Same-origin only: the Origin host must match the Host header. No
         // Origin header (curl, wscat) is allowed — same trust as the fs bridge.
-        const origin = req.headers.origin
+        const origin = request.headers.origin
         if (origin) {
           let originHost = ''
           try { originHost = new URL(origin).host } catch { /* reject below */ }
-          if (!originHost || originHost !== req.headers.host) {
+          if (!originHost || originHost !== request.headers.host) {
             socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
             socket.destroy()
             return
@@ -60,14 +60,14 @@ export function attachPty(server: { on(event: 'upgrade', listener: (req: import(
           return
         }
 
-        wss.handleUpgrade(req, socket, head, (ws) => {
+        webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
           // Working directory: the folder the IDE has open when it came from
           // the bridge, else the bridge root. Confined like every other path.
           const root = resolveSharedRoot()
-          const cwdParam = url.searchParams.get('cwd') ?? ''
-          let cwd = root
+          const cwdParam = wsUrl.searchParams.get('cwd') ?? ''
+          let workingDir = root
           if (cwdParam) {
-            try { cwd = confineToRoot(root, cwdParam) } catch { cwd = root }
+            try { workingDir = confineToRoot(root, cwdParam) } catch { workingDir = root }
           }
 
           const shell = process.env.SHELL || '/bin/bash'
@@ -77,39 +77,39 @@ export function attachPty(server: { on(event: 'upgrade', listener: (req: import(
               name: 'xterm-256color',
               cols: 80,
               rows: 24,
-              cwd,
+              cwd: workingDir,
               env: { ...process.env, TERM: 'xterm-256color' } as Record<string, string>,
             })
           } catch (err) {
-            ws.send(JSON.stringify({ exit: -1, error: String(err) }))
-            ws.close()
+            webSocket.send(JSON.stringify({ exit: -1, error: String(err) }))
+            webSocket.close()
             return
           }
           sessions += 1
 
-          child.onData((d) => { if (ws.readyState === ws.OPEN) ws.send(d) })
+          child.onData((dataChunk) => { if (webSocket.readyState === webSocket.OPEN) webSocket.send(dataChunk) })
           child.onExit(({ exitCode }) => {
             sessions -= 1
-            if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ exit: exitCode }))
-            ws.close()
+            if (webSocket.readyState === webSocket.OPEN) webSocket.send(JSON.stringify({ exit: exitCode }))
+            webSocket.close()
           })
-          ws.on('message', (data, isBinaryMsg) => {
+          webSocket.on('message', (data, isBinaryMsg) => {
             // ws hands us a Buffer for both frame types — trust only the opcode.
             if (isBinaryMsg) {
-              const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
-              child.write(buf.toString('utf8'))
+              const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
+              child.write(buffer.toString('utf8'))
               return
             }
             try {
-              const msg = JSON.parse(String(data)) as { cols?: number; rows?: number }
-              const cols = Math.floor(Number(msg.cols)), rows = Math.floor(Number(msg.rows))
+              const message = JSON.parse(String(data)) as { cols?: number; rows?: number }
+              const cols = Math.floor(Number(message.cols)), rows = Math.floor(Number(message.rows))
               if (Number.isFinite(cols) && Number.isFinite(rows) && cols > 0 && rows > 0 && cols <= 1000 && rows <= 1000) {
                 child.resize(cols, rows)
               }
             } catch { /* not a control frame — ignore */ }
           })
-          ws.on('close', () => { try { child.kill() } catch { /* already gone */ } })
-          ws.on('error', () => { try { child.kill() } catch { /* already gone */ } })
+          webSocket.on('close', () => { try { child.kill() } catch { /* already gone */ } })
+          webSocket.on('error', () => { try { child.kill() } catch { /* already gone */ } })
         })
       })
   }

@@ -4,6 +4,10 @@ import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
 import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker'
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker'
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
+import { LANG_BY_EXT, LANG_LABEL, MONACO_THEME, DARK_RULES, LIGHT_RULES } from './constants'
+import type { ThemeName } from './types'
+export { MONACO_THEME } from './constants'
+export type { ThemeName } from './types'
 
 /* ── Monaco web workers (Vite `?worker` imports) ─────────────── */
 ;(self as any).MonacoEnvironment = {
@@ -29,86 +33,25 @@ import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 }
 
 /* ── Language detection ──────────────────────────────────────── */
-const LANG_BY_EXT: Record<string, string> = {
-  ts: 'typescript',
-  tsx: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-  js: 'javascript',
-  jsx: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  json: 'json',
-  jsonc: 'json',
-  css: 'css',
-  scss: 'scss',
-  less: 'less',
-  html: 'html',
-  htm: 'html',
-  vue: 'html',
-  svelte: 'html',
-  md: 'markdown',
-  markdown: 'markdown',
-  py: 'python',
-  rs: 'rust',
-  go: 'go',
-  java: 'java',
-  rb: 'ruby',
-  php: 'php',
-  c: 'c',
-  h: 'c',
-  cpp: 'cpp',
-  hpp: 'cpp',
-  cc: 'cpp',
-  cs: 'csharp',
-  sh: 'shell',
-  bash: 'shell',
-  zsh: 'shell',
-  sql: 'sql',
-  yml: 'yaml',
-  yaml: 'yaml',
-  toml: 'ini',
-  ini: 'ini',
-  xml: 'xml',
-  svg: 'xml',
-  dockerfile: 'dockerfile',
-}
-
-const LANG_LABEL: Record<string, string> = {
-  typescript: 'TypeScript',
-  javascript: 'JavaScript',
-  json: 'JSON',
-  css: 'CSS',
-  scss: 'SCSS',
-  html: 'HTML',
-  markdown: 'Markdown',
-  python: 'Python',
-  rust: 'Rust',
-  go: 'Go',
-  shell: 'Shell Script',
-  yaml: 'YAML',
-  sql: 'SQL',
-  plaintext: 'Plain Text',
-}
 
 export function languageFor(name: string): string {
   const base = name.toLowerCase()
   if (base === 'dockerfile') return 'dockerfile'
   if (base === '.gitignore' || base.endsWith('.gitignore')) return 'ignore'
   if (base.startsWith('.env')) return 'ini'
-  const ext = base.includes('.') ? base.split('.').pop()! : ''
-  return LANG_BY_EXT[ext] ?? 'plaintext'
+  const extension = base.includes('.') ? base.split('.').pop()! : ''
+  return LANG_BY_EXT[extension] ?? 'plaintext'
 }
 
-export function languageLabel(id: string): string {
-  if (LANG_LABEL[id]) return LANG_LABEL[id]
-  return id.charAt(0).toUpperCase() + id.slice(1)
+export function languageLabel(languageId: string): string {
+  if (LANG_LABEL[languageId]) return LANG_LABEL[languageId]
+  return languageId.charAt(0).toUpperCase() + languageId.slice(1)
 }
 
 /* ── File-type icons (16px grid) ─────────────────────────────── */
 export function fileIcon(name: string): string {
   const lang = languageFor(name)
-  const c: Record<string, string> = {
+  const colorByLanguage: Record<string, string> = {
     typescript: '#3178c6',
     javascript: '#f1dd35',
     json: '#f1dd35',
@@ -121,7 +64,7 @@ export function fileIcon(name: string): string {
     go: '#00add8',
     shell: '#4eaa25',
   }
-  const color = c[lang] ?? '#9aa0a6'
+  const color = colorByLanguage[lang] ?? '#9aa0a6'
   const isMd = lang === 'markdown'
   const isFolder = false
   void isFolder
@@ -145,65 +88,6 @@ export function folderIcon(open: boolean): string {
 /* ── Themes: One Dark Pro (dark) and One Dark Pro Light ───────
    Both are registered up front so switching themes is instant and the
    editor never lags behind the shell chrome. */
-export type ThemeName = 'dark' | 'light'
-
-export const MONACO_THEME: Record<ThemeName, string> = {
-  dark: 'codechat-one-dark',
-  light: 'codechat-one-light',
-}
-
-/* TextMate-style tokens Monaco's own tokenizers emit, then the semantic
-   token types src/semantic.ts reports (function, property, type, …).
-   Without the semantic half every identifier is one colour, so calls and
-   variables cannot be told apart the way One Dark Pro does. */
-const DARK_RULES = [
-  { token: 'comment', foreground: '7f848e', fontStyle: 'italic' },
-  { token: 'keyword', foreground: 'c678dd' },
-  { token: 'keyword.control', foreground: 'c678dd' },
-  { token: 'string', foreground: '98c379' },
-  { token: 'number', foreground: 'd19a66' },
-  { token: 'constant', foreground: 'd19a66' },
-  { token: 'regexp', foreground: '56b6c2' },
-  { token: 'type', foreground: 'e5c07b' },
-  { token: 'type.identifier', foreground: 'e5c07b' },
-  { token: 'identifier', foreground: 'e06c75' },
-  { token: 'variable', foreground: 'e06c75' },
-  { token: 'variable.predefined', foreground: 'e5c07b' },
-  { token: 'function', foreground: '61afef' },
-  { token: 'delimiter', foreground: 'abb2bf' },
-  { token: 'operator', foreground: '56b6c2' },
-  { token: 'tag', foreground: 'e06c75' },
-  { token: 'attribute.name', foreground: 'd19a66' },
-  { token: 'attribute.value', foreground: '98c379' },
-  /* Semantic token types (see src/semantic.ts). */
-  { token: 'property', foreground: 'e06c75' },
-  { token: 'parameter', foreground: 'e06c75' },
-  { token: 'class', foreground: 'e5c07b' },
-  { token: 'enumMember', foreground: '56b6c2' },
-  { token: 'namespace', foreground: 'e5c07b' },
-  { token: 'typeParameter', foreground: 'e5c07b' },
-  { token: 'macro', foreground: 'd19a66' },
-  { token: 'decorator', foreground: '61afef' },
-  { token: 'label', foreground: '61afef' },
-]
-
-const LIGHT_RULES = [
-  { token: 'comment', foreground: 'a0a1a7', fontStyle: 'italic' },
-  { token: 'keyword', foreground: 'a626a4' },
-  { token: 'keyword.control', foreground: 'a626a4' },
-  { token: 'string', foreground: '50a14f' },
-  { token: 'number', foreground: '986801' },
-  { token: 'type', foreground: 'c18401' },
-  { token: 'type.identifier', foreground: 'c18401' },
-  { token: 'identifier', foreground: 'e45649' },
-  { token: 'variable', foreground: 'e45649' },
-  { token: 'function', foreground: '4078f2' },
-  { token: 'delimiter', foreground: '383a42' },
-  { token: 'operator', foreground: '0184bc' },
-  { token: 'tag', foreground: 'e45649' },
-  { token: 'attribute.name', foreground: '986801' },
-  { token: 'attribute.value', foreground: '50a14f' },
-]
 
 let defined = false
 export function defineTheme(): void {
@@ -292,7 +176,6 @@ export function defineTheme(): void {
   })
 }
 
-/** Paint the editor with a palette. Safe to call before or after creation. */
 export function setMonacoTheme(theme: ThemeName): void {
   defineTheme()
   monaco.editor.setTheme(MONACO_THEME[theme])
@@ -315,7 +198,6 @@ export function editorOptions(
     cursorBlinking: 'smooth',
     smoothScrolling: true,
     bracketPairColorization: { enabled: true },
-    // Lets src/semantic.ts colour calls, properties and types apart.
     'semanticHighlighting.enabled': true,
     guides: { bracketPairs: true, indentation: true },
     tabSize: 2,
@@ -329,10 +211,145 @@ export function editorOptions(
   }
 }
 
-/** A stable monaco Uri for a virtual workspace path. */
 export function uriFor(path: string): monaco.Uri {
   const clean = path.replace(/^\/+/, '')
   return monaco.Uri.parse(`inmemory://codechat/${clean}`)
 }
 
 export { monaco }
+
+/* ── Cursor history ────────────────────────────────────────────
+   Back/forward through every distinct cursor position the user settles on
+   (browser-history model: list + index). Rapid moves coalesce — the position
+   is recorded ~350ms after the cursor stops moving. Entries only cover
+   workspace files; preview tabs are never recorded. */
+
+export interface CursorHistoryDeps {
+  editor: monaco.editor.IStandaloneCodeEditor
+  isFilePath: (path: string | null) => path is string
+  openFile: (path: string, keepFocus?: boolean) => void
+  getActivePath: () => string | null
+  backBtn: HTMLButtonElement | null
+  forwardBtn: HTMLButtonElement | null
+  historyMax: number
+  settleMs: number
+}
+
+export interface CursorHistory {
+  scheduleCursorHistory(): void
+  reset(): void
+}
+
+export function installCursorHistory(deps: CursorHistoryDeps): CursorHistory {
+  const { editor, isFilePath, openFile, getActivePath, backBtn, forwardBtn, historyMax, settleMs } = deps
+
+  interface CursorEntry {
+    path: string
+    lineNumber: number
+    column: number
+  }
+
+  let positionList: CursorEntry[] = []
+  let positionIndex = -1
+  let restoringHistory = false
+  let cursorSettleTimer: number | null = null
+  let lastRecordedKey: string | null = null
+
+  function cursorEntryKey(entry: CursorEntry): string {
+    return `${entry.path}:${entry.lineNumber}:${entry.column}`
+  }
+  function updateHistoryButtons(): void {
+    if (backBtn) backBtn.disabled = positionIndex <= 0
+    if (forwardBtn) forwardBtn.disabled = positionIndex >= positionList.length - 1
+  }
+  function scheduleCursorHistory(): void {
+    if (cursorSettleTimer !== null) clearTimeout(cursorSettleTimer)
+    if (restoringHistory) return
+    cursorSettleTimer = window.setTimeout(() => {
+      cursorSettleTimer = null
+      if (restoringHistory) return
+      const path = getActivePath()
+      const model = editor.getModel()
+      const cursorPos = editor.getPosition()
+      if (!isFilePath(path) || !model || !cursorPos) return
+      const entry = { path, lineNumber: cursorPos.lineNumber, column: cursorPos.column }
+      const cursorKey = cursorEntryKey(entry)
+      if (cursorKey === lastRecordedKey) return
+      positionList = positionList.slice(0, positionIndex + 1)
+      positionList.push(entry)
+      if (positionList.length > historyMax) positionList.shift()
+      positionIndex = positionList.length - 1
+      lastRecordedKey = cursorKey
+      updateHistoryButtons()
+    }, settleMs)
+  }
+  function restoreHistoryEntry(entry: CursorEntry): void {
+    restoringHistory = true
+    try {
+      const activePath = getActivePath()
+      if (entry.path !== activePath) openFile(entry.path, true)
+      else editor.focus()
+      const model = editor.getModel()
+      if (model) {
+        let line = Math.min(entry.lineNumber, model.getLineCount())
+        const lineLen = model.getLineLength(line)
+        const column = Math.max(1, Math.min(entry.column, lineLen + 1))
+        editor.setPosition({ lineNumber: line, column })
+        lastRecordedKey = `${entry.path}:${line}:${column}`
+      }
+      editor.focus()
+    } finally {
+      restoringHistory = false
+    }
+    updateHistoryButtons()
+  }
+  function goBack(): void {
+    if (positionIndex <= 0) return
+    positionIndex--
+    clearTimeout(cursorSettleTimer ?? undefined)
+    cursorSettleTimer = null
+    restoreHistoryEntry(positionList[positionIndex])
+  }
+  function goForward(): void {
+    if (positionIndex < 0 || positionIndex >= positionList.length - 1) return
+    positionIndex++
+    clearTimeout(cursorSettleTimer ?? undefined)
+    cursorSettleTimer = null
+    restoreHistoryEntry(positionList[positionIndex])
+  }
+
+  backBtn?.addEventListener('click', () => goBack())
+  forwardBtn?.addEventListener('click', () => goForward())
+  window.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.code !== 'Minus') return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.shiftKey) goForward()
+    else goBack()
+  }, true)
+  updateHistoryButtons()
+
+  return {
+    scheduleCursorHistory,
+    reset(): void {
+      positionList = []
+      positionIndex = -1
+      lastRecordedKey = null
+      clearTimeout(cursorSettleTimer ?? undefined)
+      cursorSettleTimer = null
+      updateHistoryButtons()
+    },
+  }
+}
+
+export function createModelFor(
+  models: Map<string, monaco.editor.ITextModel>,
+  path: string,
+  content: string,
+): monaco.editor.ITextModel {
+  let model = models.get(path)
+  if (model && !model.isDisposed()) return model
+  model = monaco.editor.createModel(content, languageFor(path), uriFor(path))
+  models.set(path, model)
+  return model
+}
