@@ -1,4 +1,7 @@
-/** The OpenAI-style function schemas the model sees. */
+
+export const MAX_TOOL_OUTPUT = 24000
+export const LIST_FILES_CAP = 300
+export const SEARCH_LIMIT = 50
 
 export const AGENT_TOOL_DEFS = [
   {

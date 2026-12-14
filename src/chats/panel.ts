@@ -6,7 +6,7 @@ import {
   type TokenUsage,
   type ToolCall,
 } from '../ollama'
-import { AGENT_TOOL_DEFS } from '../agents'
+import { AGENT_TOOL_DEFS } from '../agent'
 import { shortModelName, cachedModels } from '../ollama'
 import { createContextInsights, type ContextInsightsData } from '../ollama'
 import { createSessionIdPopover } from '../session-id'
@@ -22,6 +22,7 @@ import {
   type StoredState,
   type ChatSession,
   type CtxSegment,
+  type UiEl,
 } from './types'
 
 import {
@@ -42,50 +43,28 @@ import { createMentionPicker, mentionedPaths } from './mentions'
 import { createTabStrip } from './tabs'
 import { createSessionPersistence } from './persistence'
 
-/** DOM nodes the panel reads and writes; every id is looked up once at boot. */
-type UiEl = {
-  panel: HTMLElement
-  scroll: HTMLElement
-  tabs: HTMLElement
-  empty: HTMLElement
-  input: HTMLTextAreaElement
-  send: HTMLButtonElement
-  stop: HTMLButtonElement
-  model: HTMLElement
-  pin: HTMLElement
-  pinLabel: HTMLElement
-  imageStrip: HTMLElement
-  imagePicker: HTMLInputElement
-}
-
 export function createChatPanel(deps: ChatDeps) {
   let sessions: ChatSession[] = []
   let activeId = ''
-  /** Monotonic, so a session keeps its "New chat N" label for its whole life. */
-  let seq = 0
+  let sessionSeq = 0
   let persistence!: ReturnType<typeof createSessionPersistence>
   let images!: ReturnType<typeof createImageStager>
   let tabStrip!: ReturnType<typeof createTabStrip>
-  /** Floating "Attach" button shown over a transcript selection. */
   let attachBtn: HTMLButtonElement | null = null
-  /** The context-insights popover, while it is open. */
   let insights: ReturnType<typeof createContextInsights> | null = null
-  /** The session-id popover, while it is open. */
   let sessionIdPopover: ReturnType<typeof createSessionIdPopover> | null = null
   let mentionPicker!: ReturnType<typeof createMentionPicker>
 
-  /** The conversation on screen. */
   function activeSession(): ChatSession {
-    return sessions.find((s) => s.id === activeId) ?? sessions[0]
+    return sessions.find((session) => session.id === activeId) ?? sessions[0]
   }
 
-  /** Cap on the whole-file context block — set in the settings page. */
   function maxContextChars(): number {
     const configuredChars = deps.getConfig().maxContextChars
     return Number.isFinite(configuredChars) && configuredChars > 0 ? configuredChars : 24000
   }
 
-  const elById = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T
+  const elById = <TElement extends HTMLElement>(domId: string): TElement => document.getElementById(domId) as TElement
   const el: UiEl = {
     panel: elById('chat'),
     scroll: elById('chat-scroll'),
@@ -113,8 +92,8 @@ export function createChatPanel(deps: ChatDeps) {
     list: () => sessions,
     activeId: () => activeId,
     popover: () => sessionIdPopover,
-    activate: (id) => activate(id),
-    close: (id) => closeSession(id),
+    activate: (sessionId) => activate(sessionId),
+    close: (sessionId) => closeSession(sessionId),
     reorder: (ordered) => {
       sessions = ordered
       persistence.persist()
@@ -124,14 +103,14 @@ export function createChatPanel(deps: ChatDeps) {
   persistence = createSessionPersistence({
     list: () => sessions,
     activeId: () => activeId,
-    seq: () => seq,
-    streaming: () => sessions.some((s) => s.streaming),
+    seq: () => sessionSeq,
+    streaming: () => sessions.some((session) => session.streaming),
     adopt: (merged) => {
       loadSessions(merged)
       if (!sessions.length) {
         createSession()
       }
-      if (!sessions.some((s) => s.id === activeId)) {
+      if (!sessions.some((session) => session.id === activeId)) {
         activeId = sessions[0].id
       }
       if (el.scroll.isConnected) {
@@ -151,7 +130,7 @@ export function createChatPanel(deps: ChatDeps) {
   if (!sessions.length) {
     createSession()
   }
-  if (!sessions.some((s) => s.id === activeId)) {
+  if (!sessions.some((session) => session.id === activeId)) {
     activeId = sessions[0].id
   }
 
@@ -165,14 +144,13 @@ export function createChatPanel(deps: ChatDeps) {
   refreshModelBadge()
   showSession()
 
-  /** What the insights popover reports for the active session. */
   function insightsData(): ContextInsightsData {
     const config = deps.getConfig()
     const session = activeSession()
     const requestedContext = config.numCtx > 0 ? config.numCtx : 0
     const matchedModel = cachedModels()?.find((model) => model.id === config.model)
     const modelContext = matchedModel?.context ?? 0
-    const lastAssistantTurn = [...session.turns].reverse().find((t) => t.role === 'assistant' && t.usage)
+    const lastAssistantTurn = [...session.turns].reverse().find((turn) => turn.role === 'assistant' && turn.usage)
     return {
       model: config.model,
       requestedCtx: requestedContext,
@@ -221,7 +199,6 @@ export function createChatPanel(deps: ChatDeps) {
     return session
   }
 
-  /** The + button and Ctrl+Shift+K: a new conversation, the current one intact. */
   function newChat(): ChatSession {
     const session = createSession()
     activate(session.id)
@@ -230,15 +207,15 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   function createSession(): ChatSession {
-    seq += 1
+    sessionSeq += 1
     return makeSession({
-      id: `s${seq}-${Math.random().toString(36).slice(2, 7)}`,
-      title: `New chat ${seq}`,
+      id: `s${sessionSeq}-${Math.random().toString(36).slice(2, 7)}`,
+      title: `New chat ${sessionSeq}`,
     })
   }
 
-  function activate(id: string): void {
-    const next = sessions.find((s) => s.id === id)
+  function activate(sessionId: string): void {
+    const next = sessions.find((session) => session.id === sessionId)
     if (!next || next.id === activeId) {
       return
     }
@@ -247,15 +224,13 @@ export function createChatPanel(deps: ChatDeps) {
     showSession()
   }
 
-  /** Remember what is typed before the composer is pointed at another session. */
   function stashDraft(): void {
-    const current = sessions.find((s) => s.id === activeId)
+    const current = sessions.find((session) => session.id === activeId)
     if (current) {
       current.draft = el.input.value
     }
   }
 
-  /** Put the active session on screen: its DOM, its controls, its status. */
   function showSession(): void {
     mentionPicker.close()
     const session = activeSession()
@@ -276,16 +251,14 @@ export function createChatPanel(deps: ChatDeps) {
     persistence.persist()
   }
 
-  function closeSession(id: string): void {
-    const index = sessions.findIndex((s) => s.id === id)
+  function closeSession(sessionId: string): void {
+    const index = sessions.findIndex((session) => session.id === sessionId)
     if (index < 0) {
       return
     }
     stashDraft()
 
     const [session] = sessions.splice(index, 1)
-    // A stream must not outlive its tab: it would hold the request open and
-    // keep writing into a detached node.
     session.controller?.abort()
     session.root.remove()
 
@@ -309,15 +282,11 @@ export function createChatPanel(deps: ChatDeps) {
     if (localState) {
       loadSessions(localState)
     }
-    // Pull the shared file after boot; the dev bridge and the Electron shell
-    // both serve it, so chats follow the user across origins.
     if (import.meta.env.DEV) {
       void persistence.syncFromBridge()
     }
   }
 
-  /** Rebuild the session list from a stored state. Existing sessions (and
-   *  their DOM) are discarded — callers use this at boot or to adopt a merge. */
   function loadSessions(parsed: StoredState): void {
     for (const session of sessions) session.root.remove()
     sessions = []
@@ -331,8 +300,8 @@ export function createChatPanel(deps: ChatDeps) {
         draft: typeof stored.draft === 'string' ? stored.draft : '',
         pinned: stored.pinned && typeof stored.pinned.code === 'string' ? stored.pinned : null,
         images: (Array.isArray(stored.images) ? stored.images : []).filter(
-          (img): img is ImageAttachment =>
-            !!img && typeof img.dataUrl === 'string' && typeof img.name === 'string',
+          (image): image is ImageAttachment =>
+            !!image && typeof image.dataUrl === 'string' && typeof image.name === 'string',
         ),
       })
       session.turns = (Array.isArray(stored.turns) ? stored.turns : [])
@@ -343,8 +312,8 @@ export function createChatPanel(deps: ChatDeps) {
             ...(storedTurn.role === 'user' && Array.isArray(storedTurn.images) && storedTurn.images.length
               ? {
                   images: storedTurn.images.filter(
-                    (img): img is ImageAttachment =>
-                      !!img && typeof img.dataUrl === 'string' && typeof img.name === 'string',
+                    (image): image is ImageAttachment =>
+                      !!image && typeof image.dataUrl === 'string' && typeof image.name === 'string',
                   ),
                 }
               : {}),
@@ -375,7 +344,7 @@ export function createChatPanel(deps: ChatDeps) {
     }
 
     const storedSeq = Number(parsed.seq)
-    seq = Number.isFinite(storedSeq) ? storedSeq : sessions.length
+    sessionSeq = Number.isFinite(storedSeq) ? storedSeq : sessions.length
     activeId = typeof parsed.activeId === 'string' ? parsed.activeId : ''
   }
 
@@ -403,7 +372,6 @@ export function createChatPanel(deps: ChatDeps) {
     el.input.addEventListener('click', () => mentionPicker.update())
     window.addEventListener('resize', () => mentionPicker.close())
 
-    // Image attachments: picker button, paste, and drag-and-drop onto the composer.
     const attachBtn = document.getElementById('btn-attach-image')
     attachBtn?.addEventListener('click', () => el.imagePicker.click())
     el.imagePicker.addEventListener('change', async () => {
@@ -414,7 +382,7 @@ export function createChatPanel(deps: ChatDeps) {
       el.imagePicker.value = ''
     })
     el.input.addEventListener('paste', (e) => {
-      const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'))
+      const files = [...(e.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'))
       if (!files.length) {
         return
       }
@@ -431,7 +399,6 @@ export function createChatPanel(deps: ChatDeps) {
         composer.classList.add('is-drop')
       })
       composer.addEventListener('dragleave', (e) => {
-        // Only leave the composer for real — moving over its children must not hide the highlight.
         if (!composer.contains(e.relatedTarget as Node)) {
           composer.classList.remove('is-drop')
         }
@@ -439,7 +406,7 @@ export function createChatPanel(deps: ChatDeps) {
       composer.addEventListener('drop', (e) => {
         e.preventDefault()
         composer.classList.remove('is-drop')
-        const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'))
+        const files = [...(e.dataTransfer?.files ?? [])].filter((file) => file.type.startsWith('image/'))
         if (files.length) {
           void images.attachFiles(files)
         }
@@ -450,32 +417,24 @@ export function createChatPanel(deps: ChatDeps) {
     document.getElementById('btn-add-selection')?.addEventListener('click', () => addSelectionToChat())
     document.getElementById('ctx-pin-clear')?.addEventListener('click', () => clearPin())
 
-    // Delegated from the scroll host, so it covers every session's subtree
-    // including ones rebuilt from storage.
     el.scroll.addEventListener('click', (e) => onMessageClick(e))
 
     wireAttachButton()
   }
 
-  /**
-   * The floating "Attach to chat" button over transcript text. Showing it is
-   * driven by selectionchange; hiding happens on collapse, on scroll, on
-   * Escape, and once it has been used. mousedown is swallowed so pressing the
-   * button does not clear the selection it is about to consume.
-   */
   function wireAttachButton(): void {
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'chat-attach-btn'
-    btn.hidden = true
-    btn.innerHTML =
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'chat-attach-btn'
+    button.hidden = true
+    button.innerHTML =
       '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6 4 12l5 6M15 6l5 6-5 6"/></svg><span>Attach</span>'
-    btn.addEventListener('mousedown', (e) => e.preventDefault())
-    btn.addEventListener('click', () => attachChatSelection())
-    document.body.appendChild(btn)
-    attachBtn = btn
+    button.addEventListener('mousedown', (e) => e.preventDefault())
+    button.addEventListener('click', () => attachChatSelection())
+    document.body.appendChild(button)
+    attachBtn = button
 
-    const hide = () => { btn.hidden = true }
+    const hide = () => { button.hidden = true }
     document.addEventListener('selectionchange', () => {
       const selection = window.getSelection()
       const anchorNode = selection?.anchorNode
@@ -488,19 +447,17 @@ export function createChatPanel(deps: ChatDeps) {
       if (!rect.width && !rect.height) {
         hide(); return
       }
-      // Selection scrolled entirely out of view: nothing to anchor to.
       if (rect.bottom < 0 || rect.top > window.innerHeight) {
         hide(); return
       }
-      btn.hidden = false
-      const buttonWidth = btn.offsetWidth
+      button.hidden = false
+      const buttonWidth = button.offsetWidth
       const left = Math.min(Math.max(8, rect.left + rect.width / 2 - buttonWidth / 2), window.innerWidth - buttonWidth - 8)
       const rawTop = rect.top >= 40 ? rect.top - 34 : rect.bottom + 6
-      const top = Math.min(Math.max(8, rawTop), window.innerHeight - 40)
-      btn.style.left = `${left}px`
-      btn.style.top = `${top}px`
+      const buttonTop = Math.min(Math.max(8, rawTop), window.innerHeight - 40)
+      button.style.left = `${left}px`
+      button.style.top = `${buttonTop}px`
     })
-    // Scrolling any transcript (capture: the scroller is each session root) dismisses it.
     el.scroll.addEventListener('scroll', hide, true)
     el.scroll.addEventListener('wheel', hide, { passive: true })
     document.addEventListener('keydown', (e) => {
@@ -515,7 +472,6 @@ export function createChatPanel(deps: ChatDeps) {
     const origin = e.target as HTMLElement
     const fileRef = origin.closest<HTMLElement>('.file-ref')
     if (fileRef) {
-      // Inside a <summary> a click would also toggle the fold — suppress that.
       e.preventDefault()
       const line = Number(fileRef.dataset.line || 0)
       deps.openFile(normRef(fileRef.dataset.path ?? ''), line || undefined)
@@ -523,8 +479,6 @@ export function createChatPanel(deps: ChatDeps) {
     }
     const session = sessionOf(origin) ?? activeSession()
 
-    // Reasoning panel: flip it and re-render. The open state is read back off
-    // the DOM, so there is only ever one source of truth for what is expanded.
     const thinkBtn = origin.closest<HTMLElement>('[data-think]')
     if (thinkBtn) {
       const thinkingTurn = session.turns[Number(thinkBtn.dataset.think)]
@@ -538,7 +492,7 @@ export function createChatPanel(deps: ChatDeps) {
     const editBtn = origin.closest<HTMLElement>('[data-edit-user]')
     if (editBtn) {
       const msgEl = editBtn.closest<HTMLElement>('.msg')
-      const turn = session.turns.find((t) => t.el === msgEl)
+      const turn = session.turns.find((candidateTurn) => candidateTurn.el === msgEl)
       if (turn) {
         startEditTurn(session, turn)
       }
@@ -577,10 +531,9 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
-  /** Which conversation a node in the transcript belongs to. */
   function sessionOf(node: Element): ChatSession | undefined {
     const root = node.closest<HTMLElement>('.chat-session')
-    return sessions.find((s) => s.id === root?.dataset.session)
+    return sessions.find((session) => session.id === root?.dataset.session)
   }
 
   /* ── public api ───────────────────────────────────────────── */
@@ -600,11 +553,6 @@ export function createChatPanel(deps: ChatDeps) {
     syncHeaderFileLinks()
   }
 
-  /**
-   * Show a linked file name next to every code-block's language tag, pointing at
-   * the file the message references (and its line, when the message says one).
-   * Falls back to the currently open file when the message references none.
-   */
   function syncHeaderFileLinks(root?: HTMLElement): void {
     const scopedSessions = root ? sessions.filter((session) => session.root.contains(root)) : sessions
     const codeBlocks: HTMLElement[] = root
@@ -613,8 +561,8 @@ export function createChatPanel(deps: ChatDeps) {
     for (const block of codeBlocks) {
       block.querySelector('.cb-file')?.remove()
       const bodyEl = block.closest('.msg-body') as HTMLElement | null
-      const ref = bodyEl ? fileLinkForBlock(bodyEl, block) : null
-      const path = ref?.path ?? deps.getContext().path
+      const blockRef = bodyEl ? fileLinkForBlock(bodyEl, block) : null
+      const path = blockRef?.path ?? deps.getContext().path
       if (!path || !deps.fileExists(normRef(path))) {
         continue
       }
@@ -627,19 +575,15 @@ export function createChatPanel(deps: ChatDeps) {
       button.type = 'button'
       button.className = 'file-ref cb-file'
       button.dataset.path = normRef(path)
-      if (ref?.line) {
-        button.dataset.line = String(ref.line)
+      if (blockRef?.line) {
+        button.dataset.line = String(blockRef.line)
       }
       button.textContent = path.split('/').pop()!
-      button.title = ref?.line ? `Open ${normRef(path)}:${ref.line}` : `Open ${normRef(path)}`
+      button.title = blockRef?.line ? `Open ${normRef(path)}:${blockRef.line}` : `Open ${normRef(path)}`
       header.insertBefore(button, languageTag)
     }
   }
 
-  /**
-   * The file/line a code block refers to: the last inline file-ref in the
-   * message before the block, plus the nearest "line N" mention around it.
-   */
   function fileLinkForBlock(bodyEl: HTMLElement, block: HTMLElement): { path: string; line: number } | null {
     const refs = Array.from(bodyEl.querySelectorAll<HTMLElement>('.file-ref')).filter(
       (candidate) => !block.contains(candidate) && !!(candidate.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -674,11 +618,6 @@ export function createChatPanel(deps: ChatDeps) {
     return { path, line }
   }
 
-  /**
-   * Attach the editor's current selection to the next message (Ctrl+L).
-   * Returns false when nothing is selected, so callers can skip revealing the
-   * panel for a no-op. The attachment belongs to one session only.
-   */
   function addSelectionToChat(): boolean {
     const context = deps.getContext()
     const code = context.selection.trim()
@@ -696,11 +635,6 @@ export function createChatPanel(deps: ChatDeps) {
     return true
   }
 
-  /**
-   * Attach the current transcript selection (text highlighted in a chat
-   * message) to the next message. Returns false when the selection is not
-   * inside this panel's transcript, so Ctrl+L can fall back to the editor.
-   */
   function attachChatSelection(): boolean {
     const selection = window.getSelection()
     const anchorNode = selection?.anchorNode
@@ -712,7 +646,6 @@ export function createChatPanel(deps: ChatDeps) {
     if (!code) {
       return false
     }
-    // A selection inside a fenced code block rides along with that block's language.
     const codeLanguageTag = anchorElement.closest('.codeblock')?.querySelector('.codeblock-lang')
     const inCode = !!anchorElement.closest('code') || !!anchorElement.closest('pre')
     const language = inCode && codeLanguageTag?.textContent?.trim() ? codeLanguageTag.textContent.trim() : 'markdown'
@@ -725,7 +658,6 @@ export function createChatPanel(deps: ChatDeps) {
     return true
   }
 
-  /** The code chunk this turn carried: a chip showing where it came from, with the code one click away. */
   function buildAttachmentChip(attachment: { code: string; language: string; where: string }): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'msg-attachment'
@@ -766,11 +698,6 @@ export function createChatPanel(deps: ChatDeps) {
     persistence.persist()
   }
 
-  /**
-   * Edit one of your own earlier turns in place. Saving drops that turn and
-   * everything after it (so the model never sees the discarded context) and
-   * re-sends the edited text as a fresh message.
-   */
   function startEditTurn(session: ChatSession, turn: Turn): void {
     if (session !== activeSession()) {
       return
@@ -824,7 +751,6 @@ export function createChatPanel(deps: ChatDeps) {
     editArea.setSelectionRange(editArea.value.length, editArea.value.length)
   }
 
-  /** Truncate the conversation at `turn` and re-send `text` as a fresh user turn. */
   async function commitEditTurn(session: ChatSession, turn: Turn, messageText: string): Promise<void> {
     const idx = session.turns.indexOf(turn)
     if (idx < 0) {
@@ -845,9 +771,9 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   /* ── sending ──────────────────────────────────────────────── */
-  async function buildUserContent(session: ChatSession, raw: string): Promise<{ wire: string; contextChars: number; truncated: boolean }> {
-    const text = raw.trim()
-    const matchedCommand = Object.entries(COMMANDS).find(([cmd]) => text === cmd || text.startsWith(`${cmd} `))
+  async function buildUserContent(session: ChatSession, rawText: string): Promise<{ wire: string; contextChars: number; truncated: boolean }> {
+    const text = rawText.trim()
+    const matchedCommand = Object.entries(COMMANDS).find(([command]) => text === command || text.startsWith(`${command} `))
     const instruction = matchedCommand
       ? text.length > matchedCommand[0].length
         ? `${matchedCommand[1]}\n\nAdditional request: ${text.slice(matchedCommand[0].length).trim()}`
@@ -862,12 +788,7 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
-  /**
-   * The context blocks that ride along with the next message, plus a description
-   * of each. Built in ONE place, so the meter under the chat can never disagree
-   * with what actually goes over the wire.
-   */
-  async function contextPayload(session: ChatSession, raw: string): Promise<{ blocks: string[]; segs: CtxSegment[]; truncated: boolean }> {
+  async function contextPayload(session: ChatSession, rawText: string): Promise<{ blocks: string[]; segs: CtxSegment[]; truncated: boolean }> {
     const context = deps.getContext()
     const language = context.language || 'plaintext'
     const blocks: string[] = []
@@ -884,11 +805,10 @@ export function createChatPanel(deps: ChatDeps) {
       segs.push({ kind: 'file', label: context.path.split('/').pop()!, chars: content.length, truncated })
     }
 
-    // Files pulled in with @path in the message itself, read fresh at send time.
-    for (const path of mentionedPaths(raw, (candidate) => deps.fileExists(candidate))) {
+    for (const path of mentionedPaths(rawText, (candidate) => deps.fileExists(candidate))) {
       if (context.path && normRef(context.path) === path) {
         continue
-      } // already the active file
+      }
       const toolResult = await deps.runAgentTool('read_file', JSON.stringify({ path }))
       if (!toolResult.ok) {
         blocks.push('', '---', `Referenced file: \`${path}\` — could not be read: ${toolResult.output}`)
@@ -898,16 +818,11 @@ export function createChatPanel(deps: ChatDeps) {
       segs.push({ kind: 'file', label: path.split('/').pop()!, chars: toolResult.output.length })
     }
 
-    // A chunk pinned with Ctrl+L, or the live selection when there is one. A
-    // pinned chunk stands in for the selection it was taken from.
     const pinned = session.pinned
     const code = pinned ? pinned.code : context.selection.trim()
     if (code) {
       const label = pinned ? `Selected code from \`${pinned.where}\`` : 'Selected text'
       blocks.push('', `${label}:`, '```' + (pinned?.language || language), code, '```')
-      // Count from the *range* when we have one, so this label agrees with the
-      // line count shown on the switch next to it. Trimming the text to send
-      // eats a trailing newline and would make the two read differently.
       const selLines = context.selectionLines
         ? context.selectionLines.end - context.selectionLines.start + 1
         : code.split('\n').length
@@ -922,8 +837,6 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   async function send(preset?: string): Promise<void> {
-    // Everything below uses this local, never `activeSession()`: the request can
-    // outlive the tab it started in, and its deltas must land in its own DOM.
     const session = activeSession()
     if (session.streaming) {
       return
@@ -937,7 +850,7 @@ export function createChatPanel(deps: ChatDeps) {
 
     const { wire: wireContent, contextChars, truncated: contextTruncated } = await buildUserContent(session, messageText)
     session.lastContext = { chars: contextChars, truncated: contextTruncated }
-    const sentAttachment = session.pinned ?? undefined // the attachment is consumed by the message it rode along with
+    const sentAttachment = session.pinned ?? undefined
     session.pinned = null
     renderPin()
     session.images = []
@@ -972,7 +885,6 @@ export function createChatPanel(deps: ChatDeps) {
             : {}),
         }) as ChatMessage),
     ]
-    // The newest user turn carries the injected context, so swap it in.
     const lastUser = messages.map((message, index) => ({ message, index })).filter(({ message }) => message.role === 'user').pop()
     const carriedImages = turnImages.map((image) => dataUrlToBase64(image.dataUrl))
     if (lastUser) {
@@ -986,17 +898,10 @@ export function createChatPanel(deps: ChatDeps) {
     let tools: typeof AGENT_TOOL_DEFS[number][] | undefined = agent ? [...AGENT_TOOL_DEFS] : undefined
     let toolRounds = 0
     let turnUsage: TokenUsage = {}
-    // Repetition guard: count identical (name, args) calls this turn; past
-    // REPEAT_LIMIT they get a synthetic "stop repeating" tool result instead
-    // of executing. MAX_TOOL_ROUNDS is the hard backstop.
     const callCounts = new Map<string, number>()
     let loopGuardToastShown = false
-    // Ollama 400s the whole round when the model emits malformed tool-call JSON
-    // (common on low quants with long old_strings). Transient, not a capability
-    // verdict — resample before degrading to plain chat.
     let invalidArgsRetries = 0
 
-    /** The text segment new chunks should append to right now. */
     const currentTextSegment = (): { type: 'text'; text: string } => {
       const segments = assistant.segments!
       const lastSegment = segments[segments.length - 1]
@@ -1012,9 +917,6 @@ export function createChatPanel(deps: ChatDeps) {
       renderTurn(assistant)
     }
 
-    // One streamed round-trip. Pushes the assistant message (with any tool
-    // calls) onto `messages` and returns those calls. Text streams into the
-    // turn's current text segment via onDelta as usual.
     const streamRound = async (): Promise<ToolCall[]> => {
       let roundText = ''
       const response = await streamChat(messages, {
@@ -1024,7 +926,6 @@ export function createChatPanel(deps: ChatDeps) {
         signal: session.controller!.signal,
         tools,
         onDelta: (chunk) => {
-          // The first answer token closes out the thinking phase.
           if (assistant.thinkStart && !assistant.thinkEnd) {
             assistant.thinkEnd = Date.now()
           }
@@ -1057,15 +958,12 @@ export function createChatPanel(deps: ChatDeps) {
 
     try {
       for (;;) {
-        // Hard backstop: out of tool budget — force one plain-chat round so
-        // the model must answer with what it has.
         if (toolRounds >= MAX_TOOL_ROUNDS) {
           tools = undefined
           deps.toast('Tool round limit reached — forcing an answer', 'err')
           try {
             await streamRound()
           } catch {
-            // Fall through to the empty-response handling below.
           }
           break
         }
@@ -1085,8 +983,6 @@ export function createChatPanel(deps: ChatDeps) {
             deps.toast('Model emitted a malformed tool call — retrying', 'err')
             continue
           }
-          // A model (or proxy) that rejects the tools field gets one retry as
-          // a plain chat, so the toggle degrades instead of dead-ending.
           if (tools && isApiError(err) && /tool|function/i.test(`${err.status} ${err.message}`)) {
             tools = undefined
             resetText()
@@ -1099,8 +995,6 @@ export function createChatPanel(deps: ChatDeps) {
           break
         }
         toolRounds += 1
-        // All calls in one round render as one group, in model order. A new
-        // text segment starts on the next round's first token.
         const toolCallsSegment: Extract<AssistantSegment, { type: 'toolCalls' }> = { type: 'toolCalls', calls: [] }
         assistant.segments!.push(toolCallsSegment)
         renderTurn(assistant)
@@ -1112,11 +1006,10 @@ export function createChatPanel(deps: ChatDeps) {
           toolCallsSegment.calls.push(callRecord)
           renderTurn(assistant)
           scrollIfNearBottom(session)
-          const key = stableArgsKey(call.name, call.arguments)
-          const seen = (callCounts.get(key) ?? 0) + 1
-          callCounts.set(key, seen)
+          const callKey = stableArgsKey(call.name, call.arguments)
+          const seen = (callCounts.get(callKey) ?? 0) + 1
+          callCounts.set(callKey, seen)
           if (seen > REPEAT_LIMIT) {
-            // Identical call repeated — don't execute; tell the model to move on.
             const loopGuardMessage =
               'error: identical call already made with the same result. Do not repeat it — answer with what you have or try a different approach.'
             callRecord.running = false
@@ -1138,7 +1031,6 @@ export function createChatPanel(deps: ChatDeps) {
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult.output })
         }
       }
-      // Drop empty segments left by an abort or a textless final round.
       assistant.segments = assistant.segments!.filter((segment) => (segment.type === 'toolCalls' ? segment.calls.length > 0 : true))
       const segments = assistant.segments!
       const lastSegment = segments[segments.length - 1]
@@ -1185,15 +1077,10 @@ export function createChatPanel(deps: ChatDeps) {
     } finally {
       session.streaming = false
       session.controller = null
-      // Only the active session owns the composer, so this is a no-op for a
-      // request that finished while the user was reading another tab.
       syncComposer()
       refreshModelBadge()
       insights?.refresh()
       persistence.persist()
-      // Tabs are the one piece of the UI that reflects a session's streaming
-      // state, so re-render unconditionally — including for the active session,
-      // whose tab has been showing the pulsing dot until now.
       tabStrip.render()
       if (session === activeSession()) {
         el.input.focus()
@@ -1202,16 +1089,14 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
-  /** Status lives on the session; the tab renders its own busy/error state. */
   function setStatus(session: ChatSession, status: ChatStatus): void {
     session.status = status
     tabStrip.render()
   }
 
   async function regenerate(): Promise<void> {
-    // Drop the trailing assistant turn, re-send the last user turn.
     const session = activeSession()
-    const lastUserIdx = [...session.turns].reverse().findIndex((t) => t.role === 'user')
+    const lastUserIdx = [...session.turns].reverse().findIndex((turn) => turn.role === 'user')
     if (lastUserIdx < 0) {
       return
     }
@@ -1235,7 +1120,6 @@ export function createChatPanel(deps: ChatDeps) {
     activeSession().controller?.abort()
   }
 
-  /** The composer reflects the active session, so a background stream cannot hijack it. */
   function syncComposer(): void {
     const session = activeSession()
     if (!session) {
@@ -1250,7 +1134,6 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   /* ── rendering ────────────────────────────────────────────── */
-  /** Build a restored session's transcript, once, on first activation. */
   function renderSession(session: ChatSession): void {
     if (session.rendered) {
       return
@@ -1263,7 +1146,6 @@ export function createChatPanel(deps: ChatDeps) {
     session.rendered = true
   }
 
-  /** Create the DOM for a turn that already exists on the session. */
   function attachTurn(session: ChatSession, turn: Turn): void {
     const turnEl = document.createElement('div')
     turnEl.className = `msg msg-${turn.role}`
@@ -1304,7 +1186,6 @@ export function createChatPanel(deps: ChatDeps) {
     if (role === 'user') {
       turn.done = true
       renderTurn(turn)
-      // The first thing asked names the tab.
       if (session.turns.filter((userTurn) => userTurn.role === 'user').length === 1) {
         session.title = content.trim() ? titleFrom(content) : 'Image'
         tabStrip.render()
@@ -1322,7 +1203,6 @@ export function createChatPanel(deps: ChatDeps) {
     }
     if (turn.role === 'user') {
       turn.bodyEl.textContent = ''
-      // Image attachments render above the text.
       if (turn.images?.length) {
         const imagesRow = document.createElement('div')
         imagesRow.className = 'msg-images'
@@ -1335,12 +1215,10 @@ export function createChatPanel(deps: ChatDeps) {
         }
         turn.bodyEl.appendChild(imagesRow)
       }
-      // The Ctrl+L code chunk this message carried, if any — a fact, not a control.
       if (turn.attachment) {
         turn.bodyEl.appendChild(buildAttachmentChip(turn.attachment))
       }
       const bodyEl = turn.bodyEl
-      // Text with @path tokens swapped for buttons that open the file.
       for (const part of (turn.content ?? '').split(/(@[A-Za-z0-9_./-]+)/g)) {
         const refMatch = /^@([A-Za-z0-9_./-]+)$/.exec(part)
         const fileRef = refMatch ? normRef(refMatch[1]) : ''
@@ -1359,15 +1237,12 @@ export function createChatPanel(deps: ChatDeps) {
     turn.bodyEl.classList.toggle('cursor-blink', assistantStreaming && !answerText.trim())
     turn.bodyEl.innerHTML = ''
 
-    // Reasoning comes first when the model emitted any: expanded while it is the
-    // only thing to read, collapsed once the answer takes over.
     const reasoning = (turn.reasoning ?? '').trim()
     if (reasoning) {
       const open = turn.thinkOpen ?? (assistantStreaming && !answerText.trim())
       turn.bodyEl.appendChild(buildThinkBlock(turn, reasoning, open))
     }
 
-    // The turn's segments render in the order the model produced them.
     for (const segment of turn.segments ?? []) {
       if (segment.type === 'toolCalls') {
         if (segment.calls.length) {
@@ -1393,7 +1268,6 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
-/** The collapsible "Thinking…" panel. The text arrives via textContent — it is model output. */
   function buildThinkBlock(turn: Turn, reasoning: string, open: boolean): HTMLElement {
     const thinkBox = document.createElement('div')
     thinkBox.className = `think${open ? ' is-open' : ''}`
@@ -1417,7 +1291,6 @@ export function createChatPanel(deps: ChatDeps) {
     return thinkBox
   }
 
-  /** The agent's tool calls for one group: one row each, output in a fold. */
   function buildToolCalls(calls: ToolCallRecord[]): HTMLElement {
     const toolCallsBox = document.createElement('div')
     toolCallsBox.className = 'tool-calls'
@@ -1450,22 +1323,20 @@ export function createChatPanel(deps: ChatDeps) {
     return toolCallsBox
   }
 
-  /** A path that exists in the workspace, as a link that opens it. Null otherwise. */
-  function fileRefButton(raw: string, label?: string): HTMLButtonElement | null {
-    const ref = normRef(raw)
-    if (!ref || !deps.fileExists(ref)) {
+  function fileRefButton(rawRef: string, label?: string): HTMLButtonElement | null {
+    const normalizedRef = normRef(rawRef)
+    if (!normalizedRef || !deps.fileExists(normalizedRef)) {
       return null
     }
-    const btn = document.createElement('button')
-    btn.type = 'button'
-    btn.className = 'file-ref'
-    btn.dataset.path = ref
-    btn.textContent = label ?? raw
-    btn.title = `Open ${ref}`
-    return btn
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'file-ref'
+    button.dataset.path = normalizedRef
+    button.textContent = label ?? rawRef
+    button.title = `Open ${normalizedRef}`
+    return button
   }
 
-  /** Tool args as text, with values that resolve to workspace files rendered as links. */
   function renderToolArgs(container: HTMLElement, argsJson: string): void {
     let parsed: unknown = null
     try {
@@ -1482,28 +1353,27 @@ export function createChatPanel(deps: ChatDeps) {
       return
     }
     const flat = entries
-      .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+      .map(([propertyKey, value]) => `${propertyKey}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
       .join(', ')
     if (flat.length > 160) {
       container.textContent = `${flat.slice(0, 160)}…`
       return
     }
-    entries.forEach(([key, value], i) => {
-      if (i) {
+    entries.forEach(([propertyKey, value], index) => {
+      if (index) {
         container.append(', ')
       }
       if (typeof value === 'string') {
-        const btn = fileRefButton(value)
-        if (btn) {
-          container.append(`${key}: `, btn)
+        const button = fileRefButton(value)
+        if (button) {
+          container.append(`${propertyKey}: `, button)
           return
         }
       }
-      container.append(`${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+      container.append(`${propertyKey}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
     })
   }
 
-  /** Tool output; list_files / search_files rows get their file reference linked. */
   function renderToolOutput(outputPre: HTMLElement, name: string, output: string): void {
     const shouldLinkRows = name === 'search_files' || name === 'list_files'
     if (!shouldLinkRows) {
@@ -1513,9 +1383,9 @@ export function createChatPanel(deps: ChatDeps) {
     const lineRe = name === 'search_files' ? /^(.+?):(\d+):(.*)$/ : /^(.+?)\s*$/
     for (const lineText of output.split('\n')) {
       const match = lineRe.exec(lineText)
-      const btn = match ? fileRefButton(match[1], name === 'search_files' ? `${match[1]}:${match[2]}` : match[1]) : null
-      if (match && btn) {
-        outputPre.append(btn)
+      const button = match ? fileRefButton(match[1], name === 'search_files' ? `${match[1]}:${match[2]}` : match[1]) : null
+      if (match && button) {
+        outputPre.append(button)
         if (name === 'search_files') {
           outputPre.append(document.createTextNode(`:${match[3]}`))
         }
@@ -1536,14 +1406,10 @@ export function createChatPanel(deps: ChatDeps) {
       if (!turn.done) {
         renderTurn(turn)
       }
-      // Scroll after the DOM grows, not before — scrolling to the pre-render
-      // scrollHeight lags a frame behind the stream and never reaches bottom.
-      // Runs even when the turn finished inside this frame.
       scrollIfNearBottom(session)
     })
   }
 
-  /** Mark a turn finished and render its final state exactly once. */
   function finalize(session: ChatSession, turn: Turn): void {
     turn.done = true
     renderTurn(turn)
@@ -1562,19 +1428,17 @@ export function createChatPanel(deps: ChatDeps) {
   function pushAction(session: ChatSession, label: string, onClick: () => void): void {
     const msgEl = document.createElement('div')
     msgEl.className = 'msg'
-    const btn = document.createElement('button')
-    btn.className = 'btn btn-primary'
-    btn.textContent = label
-    btn.style.width = 'fit-content'
-    btn.addEventListener('click', onClick)
-    msgEl.appendChild(btn)
+    const button = document.createElement('button')
+    button.className = 'btn btn-primary'
+    button.textContent = label
+    button.style.width = 'fit-content'
+    button.addEventListener('click', onClick)
+    msgEl.appendChild(button)
     session.root.appendChild(msgEl)
     scrollIfNearBottom(session, true)
   }
 
   function scrollIfNearBottom(session: ChatSession, force = false): void {
-    // A hidden container has no meaningful scroll position, and scrolling it
-    // would steal the position the visible conversation is holding.
     if (session !== activeSession()) {
       return
     }
@@ -1604,5 +1468,3 @@ export function createChatPanel(deps: ChatDeps) {
     attachChatSelection,
   }
 }
-
-export type ChatPanel = ReturnType<typeof createChatPanel>
