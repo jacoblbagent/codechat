@@ -272,7 +272,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .titlebar button, .titlebar input, .titlebar a, .titlebar .menu-pop { -webkit-app-region: no-drag; }
 .titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .app-mark { display: flex; align-items: center; margin-left: 4px; }
-.cursor-history { display: flex; align-items: center; gap: 2px; margin-right: 2px; }
+.titlebar-center-zone { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cursor-history { display: flex; align-items: center; gap: 2px; }
 .tb-btn:disabled { opacity: 0.35; cursor: default; }
 .tb-btn:disabled:hover { background: none; }
 .menubar { display: flex; gap: 2px; }
@@ -308,7 +309,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
 
-.titlebar-center { display: flex; justify-content: center; }
+.titlebar-center { display: flex; }
 .command-center {
   display: flex; align-items: center; gap: 6px;
   min-width: 320px; max-width: 460px; width: 40vw;
@@ -1558,7 +1559,7 @@ body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: gra
     grid-template-rows: auto 1fr auto;
     grid-template-columns: minmax(0, 1fr);
   }
-  .titlebar-center { min-width: 0; }
+  .titlebar-center-zone, .titlebar-center { min-width: 0; }
   .titlebar-right { flex: none; }
 
   /* Only the activity bar and the editor stay in the layout. */
@@ -1619,7 +1620,8 @@ body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: gra
 @media (max-width: 640px) {
   .menubar { display: none; }
   .titlebar { grid-template-columns: auto 1fr auto; gap: 6px; padding: 0 4px; }
-  .titlebar-center { justify-content: flex-start; min-width: 0; }
+  .titlebar-center-zone { gap: 6px; min-width: 0; }
+  .titlebar-center { justify-content: flex-start; min-width: 0; flex: 1 1 auto; }
   /* Drop the desktop 320px min-width — it is wider than a phone. */
   .command-center { min-width: 0; max-width: none; width: auto; flex: 1 1 auto; }
   .sb-item:nth-child(n + 3):not(.sb-ai) { display: none; }
