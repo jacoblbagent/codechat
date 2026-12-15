@@ -48,6 +48,8 @@ export interface ToolkitDeps {
   savePath?: (path: string) => Promise<unknown> | void
   onPathMoved?: (from: string, to: string) => void
   onPathsDeleted?: (paths: string[]) => void
+  /** Fired with the before/after content of every file the agent tools rewrite. */
+  onFileChanged?: (path: string, before: string, after: string) => void
 }
 
 export interface AgentTools {

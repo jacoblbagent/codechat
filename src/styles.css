@@ -58,7 +58,7 @@
   --yellow: #e5c07b;
   --mark-bg: rgba(234, 92, 0, 0.33);
   --bg-badge: #3a3f4b;
-  --search-match: rgba(224, 108, 117, 0.34);
+  --search-match: rgba(255, 255, 255, 0.13);
   --search-del: rgba(224, 108, 117, 0.42);
   --search-ins: rgba(86, 182, 194, 0.30);
   --red-soft: rgba(224, 108, 117, 0.12);
@@ -140,7 +140,7 @@
   --yellow: #c18401;
   --mark-bg: rgba(255, 214, 0, 0.5);
   --bg-badge: #cfcfd2;
-  --search-match: rgba(228, 86, 73, 0.30);
+  --search-match: rgba(0, 0, 0, 0.10);
   --search-del: rgba(228, 86, 73, 0.32);
   --search-ins: rgba(64, 180, 190, 0.35);
   --red-soft: rgba(228, 86, 73, 0.1);
@@ -506,6 +506,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   cursor: pointer; white-space: nowrap; user-select: none;
   font-size: 13px; color: var(--fg);
 }
+.row.is-ignored { color: var(--fg-dim); opacity: 0.55; }
 .row:hover { background-color: var(--bg-hover); }
 .row.is-selected { background-color: var(--bg-selected); }
 .row.is-active { background-color: var(--bg-active); }
@@ -677,11 +678,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .terminal-host { flex: 1; min-height: 0; padding: 4px 4px 6px 8px; }
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-viewport { scrollbar-width: thin; }
+.tabs-row {
+  display: flex; align-items: stretch; height: 30px; flex: none;
+  background: var(--bg-side); overflow: hidden;
+}
 .tabs {
-  display: flex; height: 30px; background: var(--bg-side); flex: none;
+  display: flex; height: 100%; background: var(--bg-side);
+  flex: 1 1 auto; min-width: 0;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
 .tabs::-webkit-scrollbar { height: 0; }
+.tab-selection-count { align-self: center; margin-right: 8px; cursor: pointer; }
+.tab-selection-count:hover { filter: brightness(1.2); }
 .tab {
   display: flex; align-items: center; gap: 7px;
   padding: 0 7px; min-width: 110px; max-width: 200px;
@@ -694,6 +702,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background: var(--bg); color: var(--fg-bright);
   border-top-color: var(--blue);
 }
+.tab.is-selected { background: var(--bg-selected); color: var(--on-selected); }
 .tab .name { overflow: hidden; text-overflow: ellipsis; }
 .tab .tab-ico { flex: none; }
 .tab .close {
@@ -917,9 +926,27 @@ kbd {
 
 .chat-tabs {
   flex: 1 1 auto; min-width: 0; display: flex; height: 100%;
+  overflow: hidden;
+}
+.chat-tabs-pinned,
+.chat-tabs-track {
+  display: flex; height: 100%;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
-.chat-tabs::-webkit-scrollbar { height: 0; }
+.chat-tabs-pinned::-webkit-scrollbar,
+.chat-tabs-track::-webkit-scrollbar { height: 0; }
+.chat-tabs-pinned { flex: none; max-width: 100%; border-right: 2px solid var(--border); }
+.chat-tabs-track { flex: 1 1 auto; min-width: 0; }
+.chat-tab-pin {
+  flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
+  background: none; color: inherit; opacity: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.chat-tab:hover .chat-tab-pin, .chat-tab.is-active .chat-tab-pin { opacity: 0.7; }
+.chat-tab-pin:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
+.chat-tab.is-pinned .chat-tab-pin { opacity: 0.85; color: var(--blue); }
+.chat-tab.is-pinned .chat-tab-pin:hover { color: var(--fg-bright); }
+body.is-tab-dragging .chat-tab-pin { cursor: grabbing; }
 .chat-tab {
   display: flex; align-items: center; gap: 6px; flex: none;
   max-width: 170px; padding: 0 5px 0 10px;
@@ -1089,21 +1116,62 @@ body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: gra
 }
 
 /* ── Context ───────────────────────────────────────────────────
-   One row, shown only while a Ctrl+L chunk is attached: the chunk itself.
-   The whole file and the live selection always go with the message, so there
-   is no switch to read here — only what is attached. */
+   One row per attached Ctrl+L chunk: each carries its own remove control.
+   The whole file always goes with the message; staged attachments stand in
+   for the live selection, so there is no switch to read here. */
 .chat-context {
   display: flex; flex-direction: column; gap: 7px; flex: none;
   padding: 8px 12px 9px; border-top: 1px solid var(--border);
   font-size: 11px; color: var(--fg-dim);
 }
-.chat-context:not(:has(.ctx-pin:not(.is-hidden))) { display: none; }
+.chat-context:not(:has(.ctx-pin)) { display: none; }
+.ctx-pins { display: flex; flex-direction: column; gap: 7px; }
 
 .image-strip {
   display: flex; flex-wrap: wrap; gap: 6px; flex: none;
   padding: 8px 12px 0;
 }
 .image-strip[hidden] { display: none; }
+
+/* ── Files changed (this chat) ───────────────────────────────
+   Collapsed row in the composer; the open list floats above it. */
+.files-changed {
+  flex: none; display: flex; padding: 4px 8px 0;
+  border-bottom: 1px solid var(--border-soft); padding-bottom: 4px;
+}
+.files-changed[hidden] { display: none; }
+.files-changed-toggle {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px;
+  padding: 3px 6px; border: 0; border-radius: 5px; background: none;
+  color: var(--fg-dim); font: 11px var(--ui); cursor: pointer; text-align: left;
+}
+.files-changed-toggle:hover { color: var(--fg); background: var(--hover-overlay); }
+.files-changed-toggle svg { flex: none; transition: transform 0.15s ease; }
+.files-changed-toggle.is-open svg { transform: rotate(180deg); }
+.files-changed-label { flex: none; }
+.files-changed-count {
+  flex: none; min-width: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--accent-soft); color: var(--fg);
+  font: 10px var(--mono); text-align: center; line-height: 15px;
+}
+.files-changed-stat { flex: none; margin-left: auto; display: flex; gap: 5px; font: 11px var(--mono); }
+.files-changed-stat b { color: var(--green); font-weight: 400; }
+.files-changed-stat i { color: var(--red); font-style: normal; }
+
+.fc-pop {
+  position: fixed; z-index: 70; display: flex; flex-direction: column;
+  max-height: 320px; background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.fc-pop.is-hidden { display: none; }
+.fc-list { overflow-y: auto; padding: 4px; }
+.fc-row {
+  display: flex; align-items: center; gap: 5px; height: 26px;
+  padding: 0 6px 0 3px; border-radius: 4px; font-size: 12px; color: var(--fg);
+}
+.fc-row:hover { background: var(--hover-overlay); }
+.fc-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-dir { flex: 1 1000 auto; min-width: 0; color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .img-chip {
   margin: 0; position: relative; display: inline-flex; border: 1px solid var(--border-strong);
   border-radius: 6px; overflow: hidden; background: var(--bg-elevated);
@@ -1272,6 +1340,21 @@ body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: gra
   color: var(--fg-dim);
 }
 
+.tool-call-inputs {
+  border-top: 1px solid var(--border-soft);
+  padding: 6px 8px;
+  font: 10.5px/1.5 var(--mono);
+  color: var(--fg-dim);
+}
+.tool-call-inputs-label {
+  font: 9px/1.4 var(--ui); text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--fg-faint, var(--fg-dim)); margin-bottom: 3px;
+}
+.tool-call-inputs-body {
+  margin: 0; max-height: 240px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word; color: var(--fg-dim);
+}
+
 .think-sel {
   display: inline-flex; align-items: center; gap: 4px; flex: none;
   height: 26px; padding: 0 5px 0 7px;
@@ -1313,8 +1396,9 @@ body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: gra
   display: flex; flex-direction: column;
 }
 .palette-input {
-  height: 34px; padding: 0 12px; background: transparent; color: var(--fg);
-  border: 0; border-bottom: 1px solid var(--border-soft); font: 13px var(--ui);
+  height: 44px; padding: 0 16px; background: transparent; color: var(--fg);
+  border: 0; border-bottom: 1px solid var(--border-soft); font: 14px var(--ui);
+  line-height: 1.5; vertical-align: middle;
 }
 .palette-input:focus { outline: none; }
 .palette-list { overflow-y: auto; }
@@ -1523,6 +1607,15 @@ button, a, input, select, textarea, label,
 }
 .tool-call-out .file-ref { text-decoration: underline; text-decoration-style: dotted; }
 
+/* Hover underline on a ctrl/cmd-clickable path in the editor */
+.path-hover-mark {
+  text-decoration: underline;
+  text-decoration-color: var(--blue);
+  text-underline-offset: 2px;
+}
+.monaco-editor.path-hover-active { cursor: pointer; }
+.monaco-editor.path-hover-active .inputarea { cursor: pointer; }
+
 .chat-attach-btn {
   position: fixed; z-index: 85;
   display: inline-flex; align-items: center; gap: 5px;
@@ -1561,8 +1654,58 @@ button, a, input, select, textarea, label,
 }
 .ci-refresh:hover { background: var(--hover-overlay); color: var(--fg-bright); }
 .ci-refresh.is-spinning svg { animation: spin 0.9s linear infinite; }
+
+/* ── Session search popover ─────────────────────────────────── */
+.ss-pop {
+  position: fixed; z-index: 70; display: flex; flex-direction: column;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: 6px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.ss-head { display: flex; align-items: center; padding: 6px 9px 5px; flex: none; }
+.ss-label { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-dim); }
+.ss-input {
+  flex: none; margin: 0 8px 6px; padding: 5px 8px; font: 12px var(--ui);
+  color: var(--fg-bright); background: var(--bg-input);
+  border: 1px solid var(--border-strong); border-radius: 5px; outline: none;
+}
+.ss-input:focus { border-color: var(--blue); }
+.ss-input::placeholder { color: var(--fg-dim); }
+.ss-list { flex: 1 1 auto; overflow-y: auto; padding: 0 5px 6px; display: flex; flex-direction: column; gap: 2px; }
+.ss-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  padding: 5px 7px; border: 0; border-radius: 5px; background: none;
+  text-align: left; cursor: pointer; color: var(--fg-dim);
+}
+.ss-item:hover { background: var(--hover-overlay); }
+.ss-item.is-selected { background: var(--bg-hover); }
+.ss-item:focus-visible { outline: none; background: var(--bg-hover); }
+.ss-title {
+  font-size: 11px; color: var(--fg-bright); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ss-title.is-pinned { color: var(--blue); }
+.ss-snippet {
+  font-size: 10px; color: var(--fg-dim); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ss-meta { font-size: 9px; color: var(--fg-dim); opacity: 0.75; }
+.ss-item.is-active .ss-title::after { content: ' · active'; color: var(--blue); }
+.ss-empty { padding: 8px 9px 10px; font-size: 11px; color: var(--fg-dim); }
 .codeblock-head .cb-file {
   font-family: var(--mono); font-size: 11px; color: var(--blue);
   background: var(--bg-code-inline); padding: 1px 6px; border-radius: 4px;
 }
 .codeblock-head .cb-file:hover { text-decoration: underline; }
+.mp-status {
+  flex: none; font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--fg-dim);
+}
+.mp-status.is-loaded { color: var(--green); }
+.mp-foot-err { color: var(--red); }
+.mp-unload {
+  flex: none; padding: 1px 7px; border-radius: 3px; cursor: pointer;
+  border: 1px solid var(--border-strong); color: var(--fg);
+  background: var(--bg-btn); font-size: 11px;
+}
+.mp-unload:hover:not(:disabled) { background: var(--bg-btn-hover); color: var(--fg-bright); }
+.mp-unload:disabled { opacity: 0.5; cursor: default; }

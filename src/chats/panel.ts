@@ -9,9 +9,10 @@ import {
 import { AGENT_TOOL_DEFS } from '../agent'
 import { shortModelName, cachedModels } from '../ollama'
 import { createContextInsights, type ContextInsightsData } from '../ollama'
-import { createSessionIdPopover } from '../session-id'
-import { copyText } from '../clipboard'
-import { renderMarkdown } from '../markdown'
+import { createSessionIdPopover } from './session-id'
+import { createSessionSearch } from './session-search'
+import { copyText } from '../lib/clipboard'
+import { renderMarkdown } from '../lib/markdown'
 import {
   type ChatStatus,
   type ChatDeps,
@@ -22,6 +23,7 @@ import {
   type StoredState,
   type ChatSession,
   type CtxSegment,
+  type ChatAttachment,
   type UiEl,
 } from './types'
 
@@ -37,12 +39,41 @@ import {
   INPUT_PLACEHOLDER,
 } from './constants'
 
-import { dataUrlToBase64, createImageStager } from './images'
+import { dataUrlToBase64, createImageStager, sanitizeAttachments } from './helpers'
 import { stableArgsKey, turnText, turnHasTools, sanitizeSegments, thinkLabel, titleFrom, escapeText, normRef, langFromPath, toolArgsSummary } from './helpers'
 import { storedOf, readLocalState } from './persistence'
-import { createMentionPicker, mentionedPaths } from './mentions'
+import { createMentionPicker, mentionedPaths } from './helpers'
 import { createTabStrip } from './tabs'
 import { createSessionPersistence } from './persistence'
+import { diffStat } from '../source-control'
+import { fileIcon } from '../monaco'
+
+function buildLimitSummary(assistant: Turn, limitName: string): string {
+  const lines: string[] = []
+  for (const segment of assistant.segments ?? []) {
+    if (segment.type !== 'toolCalls') continue
+    for (const call of segment.calls) {
+      if (!call.ok || !call.output?.trim()) continue
+      const output = call.output.trim()
+      if (call.name === 'search_files') {
+        for (const line of output.split('\n')) {
+          const match = /^(.+?):(\d+):(.*)$/.exec(line.trim())
+          if (!match) continue
+          lines.push(`- ${match[1]}:${match[2]} — ${match[3].trim().slice(0, 120)}`)
+          if (lines.length >= 20) break
+        }
+      } else {
+        const first = output.split('\n').slice(0, 4).join(' | ')
+        lines.push(`- ${call.name}: ${first.slice(0, 160)}`)
+        if (lines.length >= 20) break
+      }
+      if (lines.length >= 20) break
+    }
+    if (lines.length >= 20) break
+  }
+  const body = lines.length ? lines.join('\n') : '- (no results were collected before the limit was hit)'
+  return `${limitName} limit reached — here is what was found so far:\n\n${body}`
+}
 
 export function createChatPanel(deps: ChatDeps) {
   let sessions: ChatSession[] = []
@@ -51,6 +82,7 @@ export function createChatPanel(deps: ChatDeps) {
   let persistence!: ReturnType<typeof createSessionPersistence>
   let images!: ReturnType<typeof createImageStager>
   let tabStrip!: ReturnType<typeof createTabStrip>
+  let sessionSearch: ReturnType<typeof createSessionSearch> | null = null
   let attachBtn: HTMLButtonElement | null = null
   let insights: ReturnType<typeof createContextInsights> | null = null
   let sessionIdPopover: ReturnType<typeof createSessionIdPopover> | null = null
@@ -75,11 +107,155 @@ export function createChatPanel(deps: ChatDeps) {
     send: elById('btn-send') as HTMLButtonElement,
     stop: elById('btn-stop') as HTMLButtonElement,
     model: elById('chat-model'),
-    pin: elById('ctx-pin'),
-    pinLabel: elById('ctx-pin-label'),
+    pins: elById('ctx-pins'),
     imageStrip: elById('image-strip'),
     imagePicker: elById('image-picker') as HTMLInputElement,
+    filesChanged: elById('files-changed'),
+    filesChangedToggle: elById('files-changed-toggle') as HTMLButtonElement,
+    filesChangedCount: elById('files-changed-count'),
+    filesChangedStat: elById('files-changed-stat'),
   }
+
+  /* ── Files changed (this chat) ──────────────────────────────
+     Collapsed row above the input; opening it floats a window listing
+     each file the agent rewrote in this session with its +/- count. */
+  const filesChangedPop = document.createElement('div')
+  filesChangedPop.className = 'fc-pop is-hidden'
+  filesChangedPop.setAttribute('role', 'dialog')
+  filesChangedPop.setAttribute('aria-label', 'Files changed in this chat')
+  const filesChangedList = document.createElement('div')
+  filesChangedList.className = 'fc-list'
+  filesChangedPop.appendChild(filesChangedList)
+  document.body.appendChild(filesChangedPop)
+  let filesChangedOpen = false
+
+  function splitPath(path: string): { base: string; dir: string } {
+    const slashIndex = path.lastIndexOf('/')
+    return slashIndex >= 0 ? { base: path.slice(slashIndex + 1), dir: path.slice(0, slashIndex + 1) } : { base: path, dir: '' }
+  }
+
+  function statSpans(stat: { added: number; removed: number }): HTMLElement {
+    const statEl = document.createElement('span')
+    statEl.className = 'scm-stat'
+    if (stat.added) {
+      const addedSpan = document.createElement('b')
+      addedSpan.textContent = `+${stat.added}`
+      statEl.appendChild(addedSpan)
+    }
+    if (stat.removed) {
+      const removedSpan = document.createElement('i')
+      removedSpan.textContent = `−${stat.removed}`
+      statEl.appendChild(removedSpan)
+    }
+    statEl.title = `${stat.added} added, ${stat.removed} removed`
+    return statEl
+  }
+
+  function renderFilesChangedList(): void {
+    const session = activeSession()
+    filesChangedList.replaceChildren()
+    const entries = [...session.changedFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    for (const [path, stat] of entries) {
+      const { base, dir } = splitPath(path)
+      const row = document.createElement('div')
+      row.className = 'fc-row'
+      row.title = path
+      const icon = document.createElement('span')
+      icon.className = 'row-icon'
+      icon.innerHTML = fileIcon(base)
+      const name = document.createElement('span')
+      name.className = 'fc-name'
+      name.textContent = base
+      const dirEl = document.createElement('span')
+      dirEl.className = 'fc-dir'
+      dirEl.textContent = dir
+      row.append(icon, name, dirEl, statSpans(stat))
+      filesChangedList.appendChild(row)
+    }
+  }
+
+  function positionFilesChangedPop(): void {
+    const rect = el.filesChangedToggle.getBoundingClientRect()
+    const width = Math.min(360, Math.max(240, window.innerWidth - 24))
+    filesChangedPop.style.width = `${width}px`
+    filesChangedPop.style.top = 'auto'
+    filesChangedPop.style.bottom = `${window.innerHeight - rect.top + 6}px`
+    filesChangedPop.style.left = `${Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)}px`
+  }
+
+  function openFilesChangedPop(): void {
+    filesChangedOpen = true
+    filesChangedPop.classList.remove('is-hidden')
+    el.filesChangedToggle.setAttribute('aria-expanded', 'true')
+    el.filesChangedToggle.classList.add('is-open')
+    positionFilesChangedPop()
+    renderFilesChangedList()
+  }
+
+  function closeFilesChangedPop(): void {
+    filesChangedOpen = false
+    filesChangedPop.classList.add('is-hidden')
+    el.filesChangedToggle.setAttribute('aria-expanded', 'false')
+    el.filesChangedToggle.classList.remove('is-open')
+  }
+
+  function renderFilesChanged(): void {
+    const session = activeSession()
+    let added = 0
+    let removed = 0
+    for (const stat of session.changedFiles.values()) {
+      added += stat.added
+      removed += stat.removed
+    }
+    const count = session.changedFiles.size
+    el.filesChanged.hidden = count === 0
+    el.filesChangedCount.textContent = String(count)
+    el.filesChangedStat.replaceChildren()
+    if (added) {
+      const addedSpan = document.createElement('b')
+      addedSpan.textContent = `+${added}`
+      el.filesChangedStat.appendChild(addedSpan)
+    }
+    if (removed) {
+      const removedSpan = document.createElement('i')
+      removedSpan.textContent = `−${removed}`
+      el.filesChangedStat.appendChild(removedSpan)
+    }
+    if (count === 0) closeFilesChangedPop()
+    else if (filesChangedOpen) renderFilesChangedList()
+  }
+
+  function noteFileChanged(path: string, before: string, after: string): void {
+    const session = activeSession()
+    const stat = diffStat(before, after)
+    const prev = session.changedFiles.get(path) ?? { added: 0, removed: 0 }
+    session.changedFiles.set(path, { added: prev.added + stat.added, removed: prev.removed + stat.removed })
+    renderFilesChanged()
+  }
+
+  el.filesChangedToggle.addEventListener('click', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (filesChangedOpen) closeFilesChangedPop()
+    else openFilesChangedPop()
+  })
+  document.addEventListener('click', (event) => {
+    if (!filesChangedOpen) return
+    const target = event.target as Node
+    if (filesChangedPop.contains(target) || el.filesChangedToggle.contains(target)) return
+    closeFilesChangedPop()
+  })
+  document.addEventListener('keydown', (event) => {
+    if (filesChangedOpen && event.key === 'Escape') {
+      event.stopPropagation()
+      closeFilesChangedPop()
+      el.filesChangedToggle.focus()
+    }
+  })
+  window.addEventListener('resize', () => {
+    if (filesChangedOpen) positionFilesChangedPop()
+  })
+
 
   mentionPicker = createMentionPicker({
     input: el.input,
@@ -95,6 +271,7 @@ export function createChatPanel(deps: ChatDeps) {
     popover: () => sessionIdPopover,
     activate: (sessionId) => activate(sessionId),
     close: (sessionId) => closeSession(sessionId),
+    togglePin: (sessionId) => toggleSessionPin(sessionId),
     reorder: (ordered) => {
       sessions = ordered
       persistence.persist()
@@ -137,9 +314,21 @@ export function createChatPanel(deps: ChatDeps) {
 
   wire()
   tabStrip.wire()
+  sessionSearch = createSessionSearch(
+    document.getElementById('btn-session-search') as HTMLElement,
+    {
+      list: () => sessions,
+      activeId: () => activeId,
+      activate: (id) => activate(id),
+      focusComposer: () => el.input.focus(),
+      closeOthers: () => insights?.close(),
+    },
+  )
+
   insights = createContextInsights(
     document.getElementById('btn-context-insights') as HTMLElement,
     () => insightsData(),
+    () => sessionSearch?.close(),
   )
   sessionIdPopover = createSessionIdPopover()
   refreshModelBadge()
@@ -176,7 +365,7 @@ export function createChatPanel(deps: ChatDeps) {
     const session: ChatSession = {
       turns: [],
       rendered: true,
-      pinned: null,
+      pinned: [],
       draft: '',
       images: [],
       streaming: false,
@@ -184,6 +373,8 @@ export function createChatPanel(deps: ChatDeps) {
       rafPending: false,
       status: 'idle',
       stick: true,
+      tabPinned: false,
+      changedFiles: new Map(),
       ...init,
       root,
     }
@@ -243,13 +434,24 @@ export function createChatPanel(deps: ChatDeps) {
     el.empty.classList.toggle('is-hidden', session.turns.length > 0)
     el.input.value = session.draft
     autoGrow()
-    renderPin()
+    renderPins()
+    closeFilesChangedPop()
+    renderFilesChanged()
     images.renderStrip(activeSession())
     syncComposer()
     tabStrip.render()
     tabStrip.revealTab(session.id)
     insights?.refresh()
+    sessionSearch?.refresh()
     persistence.persist()
+  }
+
+  function toggleSessionPin(sessionId: string): void {
+    const session = sessions.find((s) => s.id === sessionId)
+    if (!session) return
+    session.tabPinned = !session.tabPinned
+    persistence.persist()
+    tabStrip.render()
   }
 
   function closeSession(sessionId: string): void {
@@ -299,7 +501,8 @@ export function createChatPanel(deps: ChatDeps) {
         id: stored.id,
         title: typeof stored.title === 'string' && stored.title ? stored.title : 'New chat',
         draft: typeof stored.draft === 'string' ? stored.draft : '',
-        pinned: stored.pinned && typeof stored.pinned.code === 'string' ? stored.pinned : null,
+        pinned: sanitizeAttachments(stored.pinned),
+        tabPinned: stored.tabPinned === true,
         images: (Array.isArray(stored.images) ? stored.images : []).filter(
           (image): image is ImageAttachment =>
             !!image && typeof image.dataUrl === 'string' && typeof image.name === 'string',
@@ -308,6 +511,12 @@ export function createChatPanel(deps: ChatDeps) {
       session.turns = (Array.isArray(stored.turns) ? stored.turns : [])
         .filter((storedTurn) => storedTurn && (storedTurn.role === 'user' || storedTurn.role === 'assistant'))
         .map((storedTurn) => {
+          const attachments = storedTurn.role === 'user'
+            ? sanitizeAttachments([
+                ...(Array.isArray(storedTurn.attachments) ? storedTurn.attachments : []),
+                ...(storedTurn.attachment ? [storedTurn.attachment] : []),
+              ])
+            : []
           const base = {
             role: storedTurn.role,
             ...(storedTurn.role === 'user' && Array.isArray(storedTurn.images) && storedTurn.images.length
@@ -318,15 +527,7 @@ export function createChatPanel(deps: ChatDeps) {
                   ),
                 }
               : {}),
-            ...(storedTurn.role === 'user' && storedTurn.attachment && typeof storedTurn.attachment.code === 'string' && typeof storedTurn.attachment.where === 'string'
-              ? {
-                  attachment: {
-                    code: storedTurn.attachment.code,
-                    language: typeof storedTurn.attachment.language === 'string' && storedTurn.attachment.language ? storedTurn.attachment.language : 'plaintext',
-                    where: storedTurn.attachment.where,
-                  },
-                }
-              : {}),
+            ...(attachments.length ? { attachments } : {}),
             reasoning: typeof storedTurn.reasoning === 'string' ? storedTurn.reasoning : undefined,
             ...(typeof storedTurn.thinkStart === 'number' ? { thinkStart: storedTurn.thinkStart } : {}),
             ...(typeof storedTurn.thinkEnd === 'number' ? { thinkEnd: storedTurn.thinkEnd } : {}),
@@ -416,7 +617,6 @@ export function createChatPanel(deps: ChatDeps) {
 
     document.getElementById('btn-new-chat')?.addEventListener('click', () => newChat())
     document.getElementById('btn-add-selection')?.addEventListener('click', () => addSelectionToChat())
-    document.getElementById('ctx-pin-clear')?.addEventListener('click', () => clearPin())
 
     el.scroll.addEventListener('click', (e) => onMessageClick(e))
 
@@ -548,6 +748,7 @@ export function createChatPanel(deps: ChatDeps) {
     el.model.textContent = shortModelName(modelId)
     el.model.title = modelId
     insights?.refresh()
+    sessionSearch?.refresh()
   }
 
   function setActiveFile(): void {
@@ -619,6 +820,16 @@ export function createChatPanel(deps: ChatDeps) {
     return { path, line }
   }
 
+  function addAttachment(session: ChatSession, attachment: ChatAttachment): void {
+    const alreadyAttached = session.pinned.some(
+      (existing) => existing.where === attachment.where && existing.code === attachment.code,
+    )
+    if (alreadyAttached) return
+    session.pinned.push(attachment)
+    if (session === activeSession()) renderPins()
+    persistence.persist()
+  }
+
   function addSelectionToChat(): boolean {
     const context = deps.getContext()
     const code = context.selection.trim()
@@ -630,8 +841,7 @@ export function createChatPanel(deps: ChatDeps) {
     const where = `${context.path ?? 'editor'}${
       selLines ? `:${selLines.start}${selLines.end !== selLines.start ? `-${selLines.end}` : ''}` : ''
     }`
-    activeSession().pinned = { code, language: context.language || 'plaintext', where }
-    renderPin()
+    addAttachment(activeSession(), { code, language: context.language || 'plaintext', where })
     el.input.focus()
     return true
   }
@@ -650,8 +860,7 @@ export function createChatPanel(deps: ChatDeps) {
     const codeLanguageTag = anchorElement.closest('.codeblock')?.querySelector('.codeblock-lang')
     const inCode = !!anchorElement.closest('code') || !!anchorElement.closest('pre')
     const language = inCode && codeLanguageTag?.textContent?.trim() ? codeLanguageTag.textContent.trim() : 'markdown'
-    activeSession().pinned = { code, language, where: 'chat reply' }
-    renderPin()
+    addAttachment(activeSession(), { code, language, where: 'chat reply' })
     if (attachBtn) {
       attachBtn.hidden = true
     }
@@ -659,7 +868,7 @@ export function createChatPanel(deps: ChatDeps) {
     return true
   }
 
-  function buildAttachmentChip(attachment: { code: string; language: string; where: string }): HTMLElement {
+  function buildAttachmentChip(attachment: ChatAttachment): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'msg-attachment'
     const lineCount = attachment.code.split('\n').length
@@ -683,19 +892,30 @@ export function createChatPanel(deps: ChatDeps) {
     return wrap
   }
 
-  function renderPin(): void {
+  function renderPins(): void {
     const pinned = activeSession().pinned
-    el.pin.classList.toggle('is-hidden', !pinned)
-    if (pinned) {
-      const lineCount = pinned.code.split('\n').length
-      el.pinLabel.textContent = `${pinned.where} · ${lineCount} line${lineCount === 1 ? '' : 's'}`
-      el.pinLabel.title = pinned.code
+    el.pins.replaceChildren()
+    for (const [index, attachment] of pinned.entries()) {
+      const lineCount = attachment.code.split('\n').length
+      const chip = document.createElement('div')
+      chip.className = 'ctx-pin'
+      chip.innerHTML =
+        '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6 4 12l5 6M15 6l5 6-5 6"/></svg>' +
+        '<span class="ctx-pin-label"></span>' +
+        '<button class="ctx-pin-x" type="button" title="Remove attached code" aria-label="Remove attached code">×</button>'
+      const label = chip.querySelector<HTMLElement>('.ctx-pin-label')!
+      label.textContent = `${attachment.where} · ${lineCount} line${lineCount === 1 ? '' : 's'}`
+      label.title = attachment.code
+      chip.querySelector('button')!.addEventListener('click', () => removePin(index))
+      el.pins.appendChild(chip)
     }
   }
 
-  function clearPin(): void {
-    activeSession().pinned = null
-    renderPin()
+  function removePin(index: number): void {
+    const session = activeSession()
+    if (index < 0 || index >= session.pinned.length) return
+    session.pinned.splice(index, 1)
+    renderPins()
     persistence.persist()
   }
 
@@ -760,6 +980,10 @@ export function createChatPanel(deps: ChatDeps) {
     if (turn.images?.length) {
       session.images = [...turn.images]
     }
+    if (turn.attachments?.length) {
+      session.pinned = turn.attachments.map((attachment) => ({ ...attachment }))
+      renderPins()
+    }
     session.turns = session.turns.slice(0, idx)
     session.root.replaceChildren()
     session.rendered = true
@@ -820,18 +1044,29 @@ export function createChatPanel(deps: ChatDeps) {
     }
 
     const pinned = session.pinned
-    const code = pinned ? pinned.code : context.selection.trim()
-    if (code) {
-      const label = pinned ? `Selected code from \`${pinned.where}\`` : 'Selected text'
-      blocks.push('', `${label}:`, '```' + (pinned?.language || language), code, '```')
-      const selLines = context.selectionLines
-        ? context.selectionLines.end - context.selectionLines.start + 1
-        : code.split('\n').length
-      segs.push({
-        kind: pinned ? 'pinned' : 'selection',
-        label: pinned ? pinned.where : `${selLines} line${selLines === 1 ? '' : 's'}`,
-        chars: code.length,
-      })
+    if (pinned.length) {
+      for (const attachment of pinned) {
+        blocks.push('', `Selected code from \`${attachment.where}\`:`, '```' + (attachment.language || language), attachment.code, '```')
+        segs.push({
+          kind: 'pinned',
+          label: attachment.where,
+          chars: attachment.code.length,
+        })
+      }
+    }
+    else {
+      const code = context.selection.trim()
+      if (code) {
+        blocks.push('', 'Selected text:', '```' + language, code, '```')
+        const selLines = context.selectionLines
+          ? context.selectionLines.end - context.selectionLines.start + 1
+          : code.split('\n').length
+        segs.push({
+          kind: 'selection',
+          label: `${selLines} line${selLines === 1 ? '' : 's'}`,
+          chars: code.length,
+        })
+      }
     }
 
     return { blocks, segs, truncated: segs.some((seg) => seg.truncated) }
@@ -844,16 +1079,16 @@ export function createChatPanel(deps: ChatDeps) {
     }
     const messageText = (preset ?? el.input.value).trim()
     const turnImages = session.images.slice()
-    if (!messageText && !turnImages.length) {
+    if (!messageText && !turnImages.length && !session.pinned.length) {
       return
     }
     mentionPicker.close()
 
     const { wire: wireContent, contextChars, truncated: contextTruncated } = await buildUserContent(session, messageText)
     session.lastContext = { chars: contextChars, truncated: contextTruncated }
-    const sentAttachment = session.pinned ?? undefined
-    session.pinned = null
-    renderPin()
+    const sentAttachments = session.pinned.slice()
+    session.pinned = []
+    renderPins()
     session.images = []
     if (session === activeSession()) {
       images.renderStrip(session)
@@ -863,7 +1098,7 @@ export function createChatPanel(deps: ChatDeps) {
     autoGrow()
     el.empty.classList.add('is-hidden')
 
-    addTurn(session, 'user', messageText, turnImages, sentAttachment)
+    addTurn(session, 'user', messageText, turnImages, sentAttachments)
     const assistant = addTurn(session, 'assistant', '')
     session.stick = true
     session.streaming = true
@@ -876,7 +1111,7 @@ export function createChatPanel(deps: ChatDeps) {
       { role: 'system', content: agent ? AGENT_SYSTEM_PROMPT : SYSTEM_PROMPT },
       ...session.turns
         .slice(0, -1)
-        .filter((turn) => turnText(turn).trim() || (turn.images?.length ?? 0) > 0)
+        .filter((turn) => turnText(turn).trim() || (turn.images?.length ?? 0) > 0 || (turn.attachments?.length ?? 0) > 0)
         .slice(-14)
         .map((turn) => ({
           role: turn.role,
@@ -1037,7 +1272,7 @@ export function createChatPanel(deps: ChatDeps) {
             forceAnswerReason = call.name
             if (!searchLimitToastShown) {
               searchLimitToastShown = true
-              deps.toast(`${call.name} limit reached — forcing an answer`, 'err')
+              deps.toast(`${call.name} limit reached — summarizing findings`, 'err')
             }
             renderTurn(assistant)
             messages.push({ role: 'tool', tool_call_id: call.id, content: limitMessage })
@@ -1065,7 +1300,10 @@ export function createChatPanel(deps: ChatDeps) {
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult.output })
         }
         if (forceAnswerReason) {
-          if (!session.controller.signal.aborted) await forceAnswer()
+          if (!session.controller.signal.aborted) {
+            assistant.segments!.push({ type: 'text', text: buildLimitSummary(assistant, forceAnswerReason) })
+            renderTurn(assistant)
+          }
           break
         }
       }
@@ -1118,6 +1356,7 @@ export function createChatPanel(deps: ChatDeps) {
       syncComposer()
       refreshModelBadge()
       insights?.refresh()
+      sessionSearch?.refresh()
       persistence.persist()
       tabStrip.render()
       if (session === activeSession()) {
@@ -1142,6 +1381,10 @@ export function createChatPanel(deps: ChatDeps) {
     const lastUserText = session.turns[idx].content ?? ''
     if (session.turns[idx].images?.length) {
       session.images = [...session.turns[idx].images!]
+    }
+    if (session.turns[idx].attachments?.length) {
+      session.pinned = session.turns[idx].attachments!.map((attachment) => ({ ...attachment }))
+      renderPins()
     }
     session.turns = session.turns.slice(0, idx)
     session.root.replaceChildren()
@@ -1213,8 +1456,14 @@ export function createChatPanel(deps: ChatDeps) {
     turn.bodyEl = bodyEl
   }
 
-  function addTurn(session: ChatSession, role: 'user' | 'assistant', content: string, images?: ImageAttachment[], attachment?: { code: string; language: string; where: string }): Turn {
-    const turn: Turn = { role, session, content: role === 'assistant' ? undefined : content, ...(images?.length ? { images } : {}), ...(attachment ? { attachment } : {}) }
+  function addTurn(session: ChatSession, role: 'user' | 'assistant', content: string, images?: ImageAttachment[], attachments?: ChatAttachment[]): Turn {
+    const turn: Turn = {
+      role,
+      session,
+      content: role === 'assistant' ? undefined : content,
+      ...(images?.length ? { images } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+    }
     if (role === 'assistant') {
       turn.segments = [{ type: 'text', text: '' }]
     }
@@ -1225,7 +1474,8 @@ export function createChatPanel(deps: ChatDeps) {
       turn.done = true
       renderTurn(turn)
       if (session.turns.filter((userTurn) => userTurn.role === 'user').length === 1) {
-        session.title = content.trim() ? titleFrom(content) : 'Image'
+        const fallbackTitle = images?.length ? 'Image' : attachments?.length ? 'Code' : 'New chat'
+        session.title = content.trim() ? titleFrom(content) : fallbackTitle
         tabStrip.render()
       }
     } else {
@@ -1253,8 +1503,10 @@ export function createChatPanel(deps: ChatDeps) {
         }
         turn.bodyEl.appendChild(imagesRow)
       }
-      if (turn.attachment) {
-        turn.bodyEl.appendChild(buildAttachmentChip(turn.attachment))
+      if (turn.attachments?.length) {
+        for (const attachment of turn.attachments) {
+          turn.bodyEl.appendChild(buildAttachmentChip(attachment))
+        }
       }
       const bodyEl = turn.bodyEl
       for (const part of (turn.content ?? '').split(/(@[A-Za-z0-9_./-]+)/g)) {
@@ -1306,6 +1558,29 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
+  function buildToolInputs(argsJson: string): HTMLElement {
+    const wrap = document.createElement('div')
+    wrap.className = 'tool-call-inputs'
+    const label = document.createElement('div')
+    label.className = 'tool-call-inputs-label'
+    label.textContent = 'Inputs'
+    const pre = document.createElement('pre')
+    pre.className = 'tool-call-inputs-body'
+    pre.textContent = formatToolArgs(argsJson)
+    wrap.append(label, pre)
+    return wrap
+  }
+
+  function formatToolArgs(argsJson: string): string {
+    if (!argsJson) return '(no arguments)'
+    try {
+      const parsed = JSON.parse(argsJson)
+      return JSON.stringify(parsed, null, 2)
+    } catch {
+      return argsJson
+    }
+  }
+
   function buildThinkBlock(turn: Turn, reasoning: string, open: boolean): HTMLElement {
     const thinkBox = document.createElement('div')
     thinkBox.className = `think${open ? ' is-open' : ''}`
@@ -1350,6 +1625,7 @@ export function createChatPanel(deps: ChatDeps) {
       renderToolArgs(argsEl, call.args)
       summary.append(icon, nameEl, argsEl)
       callRow.appendChild(summary)
+      callRow.appendChild(buildToolInputs(call.args))
       if (call.output !== undefined) {
         const outputPre = document.createElement('pre')
         outputPre.className = 'tool-call-out'
@@ -1504,5 +1780,8 @@ export function createChatPanel(deps: ChatDeps) {
     setActiveFile,
     addSelectionToChat,
     attachChatSelection,
+    noteFileChanged,
   }
 }
+
+export type ChatPanel = ReturnType<typeof createChatPanel>

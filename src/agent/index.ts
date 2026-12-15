@@ -62,7 +62,7 @@ function fail(message: string): AgentToolResult {
 }
 
 export function createAgentTools(deps: ToolkitDeps): AgentTools {
-  const { workspace, models, editor, scheduleAutoSave, savePath, onPathMoved, onPathsDeleted } = deps
+  const { workspace, models, editor, scheduleAutoSave, savePath, onPathMoved, onPathsDeleted, onFileChanged } = deps
 
   async function persist(path: string): Promise<string> {
     if (!savePath) return ''
@@ -206,7 +206,9 @@ export function createAgentTools(deps: ToolkitDeps): AgentTools {
       if (content.indexOf(oldString, first + Math.max(oldString.length, 1)) !== -1) {
         return fail(`old_string appears more than once in ${normalizedPath} — include more surrounding context`)
       }
-      applyAgentEdit(normalizedPath, content.slice(0, first) + newString + content.slice(first + oldString.length))
+      const nextContent = content.slice(0, first) + newString + content.slice(first + oldString.length)
+      applyAgentEdit(normalizedPath, nextContent)
+      onFileChanged?.(normalizedPath, content, nextContent)
       const warning = await persist(normalizedPath)
       return ok(`edited ${normalizedPath}${warning}`)
     },
@@ -219,10 +221,12 @@ export function createAgentTools(deps: ToolkitDeps): AgentTools {
       if (existing?.lazy) await workspace.ensureLoaded(target)
       if (existing) {
         applyAgentEdit(target, content)
+        onFileChanged?.(target, existing.content ?? '', content)
         const warning = await persist(target)
         return ok(`overwrote ${target}${warning}`)
       }
       const where = await workspace.createFile(target, content)
+      onFileChanged?.(target, '', content)
       return ok(`created ${target}${where === 'memory' ? ' (in memory only — no folder behind it)' : ''}`)
     },
 
@@ -232,7 +236,9 @@ export function createAgentTools(deps: ToolkitDeps): AgentTools {
       if (!file) return fail(`no such file: ${normalizedPath}`)
       if (file.binary) return fail(`${normalizedPath} is binary`)
       if (file.lazy) await workspace.ensureLoaded(normalizedPath)
-      applyAgentEdit(normalizedPath, (workspace.get(normalizedPath)?.content ?? '') + content)
+      const beforeAppend = workspace.get(normalizedPath)?.content ?? ''
+      applyAgentEdit(normalizedPath, beforeAppend + content)
+      onFileChanged?.(normalizedPath, beforeAppend, beforeAppend + content)
       const warning = await persist(normalizedPath)
       return ok(`appended ${content.length} character${content.length === 1 ? '' : 's'} to ${normalizedPath}${warning}`)
     },

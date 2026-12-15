@@ -7,16 +7,17 @@ export function storedOf(session: ChatSession): Omit<StoredSession, 'updatedAt'>
     id: session.id,
     title: session.title,
     draft: session.draft,
+    ...(session.tabPinned ? { tabPinned: true } : {}),
     pinned: session.pinned,
     images: session.images.length ? session.images : undefined,
     turns: session.turns
-      .filter((turn) => turnText(turn).trim() || (turn.images?.length ?? 0) > 0 || !!turn.attachment)
+      .filter((turn) => turnText(turn).trim() || (turn.images?.length ?? 0) > 0 || (turn.attachments?.length ?? 0) > 0)
       .slice(-TURNS_KEPT)
       .map((turn) => {
         const base = {
           role: turn.role,
           ...(turn.images?.length ? { images: turn.images } : {}),
-          ...(turn.attachment ? { attachment: turn.attachment } : {}),
+          ...(turn.attachments?.length ? { attachments: turn.attachments } : {}),
           ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
           ...(turn.thinkStart !== undefined ? { thinkStart: turn.thinkStart } : {}),
           ...(turn.thinkEnd !== undefined ? { thinkEnd: turn.thinkEnd } : {}),
@@ -56,16 +57,21 @@ export function readLocalState(): StoredState | null {
   }
 }
 
-export function withoutPristine(state: StoredState): StoredState {
+function storedPinCount(stored: StoredSession): number {
+  if (Array.isArray(stored.pinned)) return stored.pinned.length
+  return stored.pinned ? 1 : 0
+}
+
+function withoutPristine(state: StoredState): StoredState {
   const sessions = state.sessions.filter(
-    (stored) => stored.turns.length > 0 || stored.draft.trim() !== '' || (stored.images?.length ?? 0) > 0 || !/^New chat/.test(stored.title),
+    (stored) => stored.turns.length > 0 || stored.draft.trim() !== '' || (stored.images?.length ?? 0) > 0 || storedPinCount(stored) > 0 || !/^New chat/.test(stored.title),
   )
   if (sessions.length === state.sessions.length) return state
   const activeId = sessions.some((stored) => stored.id === state.activeId) ? state.activeId : sessions[0]?.id ?? ''
   return { ...state, sessions, activeId }
 }
 
-export function mergeStoredStates(local: StoredState | null, remote: StoredState | null): StoredState | null {
+function mergeStoredStates(local: StoredState | null, remote: StoredState | null): StoredState | null {
   if (!local) return remote
   if (!remote) return local
   const byId = new Map<string, StoredSession>()

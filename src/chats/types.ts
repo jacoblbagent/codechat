@@ -1,7 +1,6 @@
-import type { ReasoningEffort, TokenUsage, ToolCall } from '../ollama'
+import type { ReasoningEffort, TokenUsage } from '../ollama'
 import type { AgentToolResult } from '../agent'
-import type { createSessionIdPopover } from '../session-id'
-import type { createChatPanel } from './panel'
+import type { createSessionIdPopover } from './session-id'
 
 export type ChatStatus = 'idle' | 'ready' | 'busy' | 'error'
 
@@ -13,6 +12,7 @@ export interface ChatContext {
   selectionLines: { start: number; end: number } | null
 }
 
+/** Configuration for a chat session, including model, reasoning, and context limits. */
 export interface ChatConfig {
   maxContextChars: number
   model: string
@@ -38,11 +38,17 @@ export interface ImageAttachment {
   dataUrl: string
 }
 
+export interface ChatAttachment {
+  code: string
+  language: string
+  where: string
+}
+
 export interface Turn {
   role: 'user' | 'assistant'
   content?: string
   images?: ImageAttachment[]
-  attachment?: { code: string; language: string; where: string }
+  attachments?: ChatAttachment[]
   session: ChatSession
   el?: HTMLElement
   bodyEl?: HTMLElement
@@ -76,7 +82,9 @@ export interface StoredTurn {
   role: 'user' | 'assistant'
   content?: string
   images?: ImageAttachment[]
-  attachment?: { code: string; language: string; where: string }
+  attachments?: ChatAttachment[]
+  /** Legacy single attachment from sessions saved before multi-attach. */
+  attachment?: ChatAttachment
   reasoning?: string
   segments?: StoredAssistantSegment[]
   toolCalls?: { name: string; args: string; ok?: boolean; output?: string }[]
@@ -89,7 +97,8 @@ export interface StoredSession {
   id: string
   title: string
   draft: string
-  pinned: ChatSession['pinned']
+  tabPinned?: boolean
+  pinned?: ChatAttachment[] | ChatAttachment | null
   images?: ImageAttachment[]
   turns: StoredTurn[]
   updatedAt?: number
@@ -109,15 +118,18 @@ export interface ChatSession {
   updatedAt?: number
   root: HTMLElement
   rendered: boolean
-  pinned: { code: string; language: string; where: string } | null
+  pinned: ChatAttachment[]
   draft: string
   images: ImageAttachment[]
   streaming: boolean
+  tabPinned: boolean
   controller: AbortController | null
   rafPending: boolean
   status: ChatStatus
   stick: boolean
   lastContext?: { chars: number; truncated: boolean }
+  /** Files the agent rewrote during this chat, with cumulative +/- line counts. */
+  changedFiles: Map<string, { added: number; removed: number }>
 }
 
 export interface CtxSegment {
@@ -136,10 +148,13 @@ export type UiEl = {
   send: HTMLButtonElement
   stop: HTMLButtonElement
   model: HTMLElement
-  pin: HTMLElement
-  pinLabel: HTMLElement
+  pins: HTMLElement
   imageStrip: HTMLElement
   imagePicker: HTMLInputElement
+  filesChanged: HTMLElement
+  filesChangedToggle: HTMLButtonElement
+  filesChangedCount: HTMLElement
+  filesChangedStat: HTMLElement
 }
 
 export interface ImageStagerDeps {
@@ -179,7 +194,6 @@ export interface TabStripDeps {
   popover(): ReturnType<typeof createSessionIdPopover> | null
   activate(id: string): void
   close(id: string): void
+  togglePin(id: string): void
   reorder(ordered: ChatSession[]): void
 }
-
-export type ChatPanel = ReturnType<typeof createChatPanel>

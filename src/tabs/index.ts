@@ -1,19 +1,23 @@
-import { languageFor, languageLabel, fileIcon, createModelFor } from '../monaco/monaco'
-import { copyText } from '../clipboard'
-import { renderMarkdown } from '../markdown'
+import { languageFor, languageLabel, fileIcon, createModelFor } from '../monaco'
+import { copyText } from '../lib/clipboard'
+import { renderMarkdown } from '../lib/markdown'
 import { toast } from '../ui'
 import { isNarrow, setSidebarOpen, closeDrawers } from '../layout'
-import { CLOSE_TAB_CHORD, SAVE_CHORD } from '../constants'
-import type { MenuEntry } from '../types'
+import type { MenuEntry } from '../ui'
 import type { TabsDeps, Workspace } from './types'
-import type { monaco } from '../monaco/monaco'
+import type { monaco } from '../monaco'
 import {
   DIFF_PREFIX,
   HTML_PREVIEW_PREFIX,
   MARKDOWN_PATH_RE,
   HTML_PATH_RE,
   PREVIEW_PREFIX,
+  CLOSE_TAB_CHORD,
+  SAVE_CHORD,
 } from './constants'
+
+export * from './constants'
+export * from './types'
 
 export const tabState = {
   openTabs: [] as string[],
@@ -21,6 +25,67 @@ export const tabState = {
 }
 
 let deps: TabsDeps | null = null
+
+/* ═══ Tab multi-selection ═══
+   Mirrors the explorer's multi-select: Ctrl/Cmd+click toggles a tab,
+   Shift+click replaces the selection with the range from the anchor,
+   a plain click selects just that tab and activates it. The badge "N selected"
+   lives in the right end of the tab strip and is clickable to clear. */
+const selectedTabs = new Set<string>()
+let tabSelectionAnchor: string | null = null
+
+function updateTabSelectionBadge(): void {
+  const el = els().tabSelectionCount
+  if (!el) return
+  const count = selectedTabs.size
+  el.hidden = count < 2
+  el.textContent = count >= 2 ? `${count} selected` : ''
+}
+
+function clearTabSelection(): void {
+  if (!selectedTabs.size) return
+  selectedTabs.clear()
+  tabSelectionAnchor = null
+  renderTabs()
+}
+
+export function clearTabSelectionIfAny(): boolean {
+  if (!selectedTabs.size) return false
+  clearTabSelection()
+  return true
+}
+
+function selectOnly(tabId: string): void {
+  selectedTabs.clear()
+  selectedTabs.add(tabId)
+  tabSelectionAnchor = tabId
+}
+
+function toggleTabSelection(tabId: string): void {
+  if (selectedTabs.has(tabId)) selectedTabs.delete(tabId)
+  else {
+    selectedTabs.add(tabId)
+    tabSelectionAnchor = tabId
+  }
+  renderTabs()
+}
+
+function rangeTabSelection(targetId: string): void {
+  const anchor = tabSelectionAnchor
+  const anchorIndex = anchor ? tabState.openTabs.indexOf(anchor) : -1
+  const targetIndex = tabState.openTabs.indexOf(targetId)
+  if (!anchor || anchorIndex === -1 || targetIndex === -1 || anchor === targetId) {
+    selectOnly(targetId)
+    activateTab(targetId)
+    return
+  }
+  const lowerBound = Math.min(anchorIndex, targetIndex)
+  const upperBound = Math.max(anchorIndex, targetIndex)
+  selectedTabs.clear()
+  for (let i = lowerBound; i <= upperBound; i++) selectedTabs.add(tabState.openTabs[i])
+  tabSelectionAnchor = anchor
+  renderTabs()
+}
 
 export function initTabs(d: TabsDeps): void {
   deps = d
@@ -34,7 +99,7 @@ const editor = () => deps!.editor
 /* ═══ Id helpers ═══ */
 
 export const isPreviewId = (tabId: string): boolean => tabId.startsWith(PREVIEW_PREFIX) || tabId.startsWith(HTML_PREVIEW_PREFIX)
-export const isHtmlPreviewId = (tabId: string): boolean => tabId.startsWith(HTML_PREVIEW_PREFIX)
+const isHtmlPreviewId = (tabId: string): boolean => tabId.startsWith(HTML_PREVIEW_PREFIX)
 export const isDiffId = (tabId: string): boolean => tabId.startsWith(DIFF_PREFIX)
 export const isSpecialId = (tabId: string): boolean => isPreviewId(tabId) || isDiffId(tabId)
 
@@ -53,8 +118,8 @@ export const diffTabInfo = (tabId: string): { staged: boolean; path: string } =>
   path: tabId.slice(DIFF_PREFIX.length + 2),
 })
 
-export const isMarkdownPath = (filePath: string): boolean => MARKDOWN_PATH_RE.test(filePath)
-export const isHtmlPath = (filePath: string): boolean => HTML_PATH_RE.test(filePath)
+const isMarkdownPath = (filePath: string): boolean => MARKDOWN_PATH_RE.test(filePath)
+const isHtmlPath = (filePath: string): boolean => HTML_PATH_RE.test(filePath)
 
 /* ═══ Models ═══ */
 
@@ -104,6 +169,7 @@ export function openFile(path: string, keepFocus = false, revealInTree = true): 
   els().sbIndent.textContent = `Spaces: ${languageFor(path) === 'python' ? 4 : 2}`
   els().sbLang.textContent = languageLabel(languageFor(path))
 
+  selectOnly(path)
   renderTabs()
   deps!.renderTree()
   deps!.getChat()?.setActiveFile()
@@ -120,6 +186,7 @@ export function closeTab(path: string): void {
     if (file) file.content = file.original
   }
   tabState.openTabs.splice(idx, 1)
+  if (selectedTabs.delete(path) && tabSelectionAnchor === path) tabSelectionAnchor = null
   if (!preview) {
     const model = models().get(path)
     if (model && !model.isDisposed()) model.dispose()
@@ -214,12 +281,12 @@ export function hidePreviews(): void {
   deps!.hideDiffView()
 }
 
-export function refreshPreviewActive(force = false): void {
+function refreshPreviewActive(force = false): void {
   if (tabState.activePath && isHtmlPreviewId(tabState.activePath)) refreshHtmlPreview(force)
   else refreshMarkdownPreview(force)
 }
 
-export function openMarkdownPreview(sourcePath: string): void {
+function openMarkdownPreview(sourcePath: string): void {
   deps!.closeSettings()
   deps!.closeSettingsJson()
   closeDrawers()
@@ -242,7 +309,7 @@ export function openMarkdownPreview(sourcePath: string): void {
   if (isNarrow()) setSidebarOpen(false)
 }
 
-export function openHtmlPreview(sourcePath: string): void {
+function openHtmlPreview(sourcePath: string): void {
   deps!.closeSettings()
   deps!.closeSettingsJson()
   closeDrawers()
@@ -279,6 +346,8 @@ export function activateTab(tabId: string, keepFocus = false, revealInTree = tru
 /* ═══ Tab strip render ═══ */
 
 export function renderTabs(): void {
+  for (const tabId of [...selectedTabs]) if (!tabState.openTabs.includes(tabId)) selectedTabs.delete(tabId)
+  if (tabSelectionAnchor && !tabState.openTabs.includes(tabSelectionAnchor)) tabSelectionAnchor = null
   els().tabs.innerHTML = ''
   for (const tabId of tabState.openTabs) {
     const preview = isSpecialId(tabId)
@@ -287,7 +356,7 @@ export function renderTabs(): void {
     const base = sourcePath.split('/').pop()!
     const previewLabel = isDiffId(tabId) ? 'Diff' : isHtmlPreviewId(tabId) ? 'Browser' : 'Preview'
     const tabEl = document.createElement('div')
-    tabEl.className = `tab${tabId === tabState.activePath ? ' is-active' : ''}`
+    tabEl.className = `tab${tabId === tabState.activePath ? ' is-active' : ''}${selectedTabs.has(tabId) ? ' is-selected' : ''}`
     tabEl.setAttribute('role', 'tab')
     tabEl.title = isDiffId(tabId) ? `Diff of ${sourcePath}` : preview ? `Rendered view of ${sourcePath}` : sourcePath
     tabEl.innerHTML =
@@ -302,6 +371,9 @@ export function renderTabs(): void {
         closeTab(tabId)
         return
       }
+      if (e.metaKey || e.ctrlKey) { toggleTabSelection(tabId); return }
+      if (e.shiftKey) { rangeTabSelection(tabId); return }
+      selectOnly(tabId)
       activateTab(tabId)
     })
     tabEl.addEventListener('contextmenu', (e) => {
@@ -317,12 +389,13 @@ export function renderTabs(): void {
     els().tabs.appendChild(tabEl)
   }
   if (tabState.activePath && isPreviewId(tabState.activePath)) refreshPreviewActive()
+  updateTabSelectionBadge()
   deps!.scheduleSaveSession()
 }
 
 /* ═══ Tab context menu ═══ */
 
-export function tabMenuEntries(path: string): MenuEntry[] {
+function tabMenuEntries(path: string): MenuEntry[] {
   if (isSpecialId(path)) {
     const sourcePath = previewSource(path)
     const absolute = deps!.absolutePathFor(sourcePath)
@@ -330,6 +403,7 @@ export function tabMenuEntries(path: string): MenuEntry[] {
       { label: 'Close', shortcut: CLOSE_TAB_CHORD, run: () => closeTab(path) },
       { label: 'Close Others', disabled: tabState.openTabs.length < 2, run: () => closeTabsExcept(path) },
       { label: 'Close All', run: () => closeTabsExcept(null) },
+      selectionMenuEntry(),
       { sep: true },
       { label: 'Open Source', run: () => openFile(sourcePath) },
       { sep: true },
@@ -346,6 +420,7 @@ export function tabMenuEntries(path: string): MenuEntry[] {
     { label: 'Close', shortcut: CLOSE_TAB_CHORD, run: () => closeTab(path) },
     { label: 'Close Others', disabled: tabState.openTabs.length < 2, run: () => closeTabsExcept(path) },
     { label: 'Close All', run: () => closeTabsExcept(null) },
+    selectionMenuEntry(),
     { sep: true },
     {
       label: 'Save',
@@ -407,11 +482,30 @@ export function tabMenuEntries(path: string): MenuEntry[] {
   ]
 }
 
-export function openTabMenu(path: string, clickX: number, clickY: number): void {
+function closeSelectedTabs(): void {
+  for (const tabId of [...selectedTabs]) {
+    if (tabState.openTabs.includes(tabId)) closeTab(tabId)
+  }
+  selectedTabs.clear()
+  tabSelectionAnchor = null
+  renderTabs()
+}
+
+function selectionMenuEntry() {
+  const count = selectedTabs.size
+  return {
+    label: 'Close Selected Tabs',
+    title: count >= 2 ? `Close ${count} selected tabs` : 'No tabs selected',
+    disabled: count < 2,
+    run: () => closeSelectedTabs(),
+  }
+}
+
+function openTabMenu(path: string, clickX: number, clickY: number): void {
   deps!.openMenu(tabMenuEntries(path), 'Tab actions', clickX, clickY)
 }
 
-export function closeTabsExcept(keep: string | null): void {
+function closeTabsExcept(keep: string | null): void {
   for (const path of [...tabState.openTabs]) if (path !== keep) closeTab(path)
   if (keep && tabState.openTabs.includes(keep)) activateTab(keep)
 }
@@ -434,6 +528,15 @@ export function remapPathEverywhere(from: string, toPath: string): void {
   }
   tabState.openTabs = tabState.openTabs.map(remapId)
   if (tabState.activePath) tabState.activePath = remapId(tabState.activePath)
+  for (const id of [...selectedTabs]) {
+    const next = remapId(id)
+    selectedTabs.delete(id)
+    if (tabState.openTabs.includes(next)) selectedTabs.add(next)
+  }
+  if (tabSelectionAnchor) {
+    const next = remapId(tabSelectionAnchor)
+    tabSelectionAnchor = tabState.openTabs.includes(next) ? next : null
+  }
   for (const [modelKey, model] of [...models()]) {
     const next = remapOne(modelKey)
     if (next === modelKey) continue
@@ -447,6 +550,8 @@ export function remapPathEverywhere(from: string, toPath: string): void {
 /* ═══ Wiring (called once at boot) ═══ */
 
 export function installTabListeners(): void {
+  els().tabSelectionCount?.addEventListener('click', () => clearTabSelection())
+
   els().mdPreview.addEventListener('click', (e) => {
     const buttonEl = (e.target as HTMLElement).closest<HTMLButtonElement>('.cb-btn[data-act="copy"]')
     if (!buttonEl) return
