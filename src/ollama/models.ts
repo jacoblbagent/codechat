@@ -54,13 +54,13 @@ function project(wireModels: WireModel[]): OllamaModel[] {
   return projectedModels
 }
 
-export function modelsError(message: string): Error {
+function modelsError(message: string): Error {
   const err = new Error(message)
   err.name = 'ModelsError'
   return err
 }
 
-export function isModelsError(err: unknown): err is Error {
+function isModelsError(err: unknown): err is Error {
   return err instanceof Error && err.name === 'ModelsError'
 }
 
@@ -141,6 +141,44 @@ export function formatSize(bytes: number): string {
   return gigabytes >= 1 ? `${gigabytes.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
 }
 
-export function vendorOf(modelId: string): string {
-  return modelId.split(':')[0] ?? modelId
+
+/* ── loaded state + unload ─────────────────────────────────── */
+
+export interface RunningModelInfo {
+  name: string
+  expiresAt: string
+  sizeVram: number
+}
+
+export async function fetchLoadedModels(): Promise<RunningModelInfo[]> {
+  try {
+    const response = await fetch(`${OLLAMA_BASE}/api/ps`, { headers: { Accept: 'application/json' } })
+    if (!response.ok) return []
+    const body = (await response.json()) as { models?: Array<Record<string, unknown>> }
+    const items: RunningModelInfo[] = []
+    for (const model of Array.isArray(body?.models) ? body.models : []) {
+      const name = typeof model?.name === 'string' && model.name ? model.name : typeof model?.model === 'string' ? model.model : ''
+      if (!name) continue
+      items.push({
+        name,
+        expiresAt: typeof model?.expires_at === 'string' ? model.expires_at : '',
+        sizeVram: Number(model?.size_vram) || 0,
+      })
+    }
+    return items
+  } catch {
+    return []
+  }
+}
+
+export async function unloadModel(modelId: string): Promise<void> {
+  const response = await fetch(`${OLLAMA_BASE}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: modelId, prompt: '', stream: false, keep_alive: 0 }),
+  })
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '')
+    throw new Error(bodyText.slice(0, 200) || `Ollama returned ${response.status}`)
+  }
 }

@@ -2,6 +2,7 @@
 import {
   cachedModels,
   FALLBACK_MODELS,
+  fetchLoadedModels,
   formatContext,
   formatSize,
   loadModels,
@@ -9,7 +10,9 @@ import {
   rememberModel,
   searchModels,
   shortModelName,
+  unloadModel,
 } from './models'
+import type { RunningModelInfo } from './models'
 import { RENDER_CAP } from './constants'
 import type { ModelPickerDeps, OllamaModel } from './types'
 
@@ -24,6 +27,10 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
   let error = ''
   let open = false
   let query = ''
+  let loaded: RunningModelInfo[] | null = null
+  let unloading = false
+  let unloadError = ''
+  let footArgs: { total: number; rendered: number } = { total: 0, rendered: 0 }
 
     popover.className = 'mp-pop is-hidden'
     popover.setAttribute('role', 'dialog')
@@ -96,6 +103,37 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
     search.focus()
     renderList()
     if (!models) void fetch()
+    void refreshLoaded()
+  }
+
+  async function refreshLoaded(): Promise<void> {
+    loaded = await fetchLoadedModels()
+    if (open) renderList()
+  }
+
+  function currentLoaded(): RunningModelInfo | null {
+    if (!loaded) return null
+    const current = deps.get()
+    return loaded.find((entry) => entry.name === current) ?? null
+  }
+
+  async function unloadCurrent(): Promise<void> {
+    const modelId = deps.get()
+    if (!modelId || unloading) return
+    unloading = true
+    unloadError = ''
+    renderFoot(footArgs.total, footArgs.rendered)
+    try {
+      await unloadModel(modelId)
+      if (loaded) loaded = loaded.filter((entry) => entry.name !== modelId)
+      deps.toasts?.(`${shortModelName(modelId)} unloaded — it will reload on the next request`)
+      void refreshLoaded()
+    } catch (err) {
+      unloadError = `Could not unload: ${(err as Error).message}`
+    } finally {
+      unloading = false
+      if (open) renderFoot(footArgs.total, footArgs.rendered)
+    }
   }
 
   function close(): void {
@@ -202,6 +240,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       foot.textContent = 'Loading local models…'
       return
     }
+    // unloadError persists across renders until the next unload attempt
 
     const allModels = models
     if (!allModels) {
@@ -210,6 +249,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       note.textContent = error || 'No models loaded yet.'
       list.appendChild(note)
       appendFallbackAndCustom()
+      footArgs = { total: FALLBACK_MODELS.length, rendered: FALLBACK_MODELS.length }
       renderFoot(FALLBACK_MODELS.length)
       return
     }
@@ -221,6 +261,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       note.className = 'mp-note'
       note.textContent = 'No local models match that search.'
       list.appendChild(note)
+      footArgs = { total: 0, rendered: 0 }
       renderFoot(0)
       return
     }
@@ -264,6 +305,7 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       push(model)
     }
 
+    footArgs = { total: matches.length, rendered }
     renderFoot(matches.length, rendered)
   }
 
@@ -285,8 +327,8 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
   }
 
   function renderFoot(total: number, rendered = total): void {
+    foot.replaceChildren()
     if (error) {
-      foot.replaceChildren()
       const messageEl = document.createElement('span')
       messageEl.className = 'mp-foot-msg'
       messageEl.textContent = `${error} —`
@@ -298,11 +340,39 @@ export function createModelPicker(anchor: HTMLElement, deps: ModelPickerDeps) {
       foot.append(messageEl, retryButton)
       return
     }
+    const messageEl = document.createElement('span')
+    messageEl.className = 'mp-foot-msg'
     const modelCount = models?.length ?? 0
-    foot.textContent =
-      rendered < total
+    messageEl.textContent = unloadError
+      ? unloadError
+      : rendered < total
         ? `Showing ${rendered} of ${total} matches — keep typing to narrow.`
         : `${total} ${total === 1 ? 'model' : 'models'}${modelCount && total !== modelCount ? ` of ${modelCount}` : ''}`
+    if (unloadError) messageEl.classList.add('mp-foot-err')
+    foot.appendChild(messageEl)
+
+    const current = deps.get()
+    if (current) {
+      const isLoaded = loaded === null ? null : currentLoaded() !== null
+      const statusEl = document.createElement('span')
+      statusEl.className = 'mp-status'
+      statusEl.textContent = isLoaded === null ? 'Checking…' : isLoaded ? 'Loaded' : 'Not loaded'
+      statusEl.title = isLoaded === null
+        ? 'Checking Ollama for loaded models'
+        : isLoaded ? 'The current model is resident in Ollama' : 'The current model is not resident in Ollama'
+      if (isLoaded) statusEl.classList.add('is-loaded')
+      foot.appendChild(statusEl)
+      if (isLoaded !== false) {
+        const unloadButton = document.createElement('button')
+        unloadButton.type = 'button'
+        unloadButton.className = 'mp-unload'
+        unloadButton.textContent = unloading ? 'Unloading…' : 'Unload'
+        unloadButton.disabled = unloading
+        unloadButton.title = `Unload ${shortModelName(current)} from Ollama — it will reload on the next request`
+        unloadButton.addEventListener('click', () => void unloadCurrent())
+        foot.appendChild(unloadButton)
+      }
+    }
   }
 
   function rowFor(opts: {
