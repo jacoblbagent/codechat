@@ -939,12 +939,12 @@ kbd {
 .chat-tabs-track { flex: 1 1 auto; min-width: 0; }
 .chat-tab-pin {
   flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
-  background: none; color: inherit; opacity: 0; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
+  background: none; color: inherit; cursor: pointer;
+  display: none; align-items: center; justify-content: center;
 }
-.chat-tab:hover .chat-tab-pin, .chat-tab.is-active .chat-tab-pin { opacity: 0.7; }
+.chat-tab:hover .chat-tab-pin, .chat-tab.is-active .chat-tab-pin, .chat-tab:focus-within .chat-tab-pin { display: inline-flex; opacity: 0.7; }
 .chat-tab-pin:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
-.chat-tab.is-pinned .chat-tab-pin { opacity: 0.85; color: var(--blue); }
+.chat-tab.is-pinned .chat-tab-pin { display: inline-flex; opacity: 0.85; color: var(--blue); }
 .chat-tab.is-pinned .chat-tab-pin:hover { color: var(--fg-bright); }
 body.is-tab-dragging .chat-tab-pin { cursor: grabbing; }
 .chat-tab {
@@ -971,17 +971,17 @@ body.is-tab-dragging .chat-tab-x { cursor: grabbing; }
 .chat-tab-x {
   flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
   background: none; color: inherit; font: 13px/1 var(--ui);
-  opacity: 0; cursor: pointer;
+  display: none; cursor: pointer;
 }
-.chat-tab:hover .chat-tab-x, .chat-tab.is-active .chat-tab-x { opacity: 0.7; }
+.chat-tab:hover .chat-tab-x, .chat-tab.is-active .chat-tab-x, .chat-tab:focus-within .chat-tab-x { display: inline-flex; align-items: center; justify-content: center; opacity: 0.7; }
 .chat-tab-x:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
 .chat-tab-i {
   flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
   background: none; color: inherit; font: italic 10px/1 var(--mono);
-  opacity: 0; cursor: pointer;
+  display: none; cursor: pointer;
 }
-.chat-tab:hover .chat-tab-i, .chat-tab.is-active .chat-tab-i,
-.chat-tab-i[aria-expanded="true"] { opacity: 0.7; }
+.chat-tab:hover .chat-tab-i, .chat-tab.is-active .chat-tab-i, .chat-tab:focus-within .chat-tab-i,
+.chat-tab-i[aria-expanded="true"] { display: inline-flex; align-items: center; justify-content: center; opacity: 0.7; }
 .chat-tab-i:hover { background: var(--hover-overlay-xstrong); color: var(--fg-bright); opacity: 1; }
 body.is-tab-dragging .chat-tab-x, body.is-tab-dragging .chat-tab-i { cursor: grabbing; }
 
