@@ -55,6 +55,24 @@ export interface WorkspaceRoot {
   hostPath?: string
 }
 
+export interface WorkspaceEntryInfo {
+  path: string
+  name: string
+  kind: 'file' | 'directory'
+  size?: number
+  lastModified?: number
+  binary?: boolean
+  dirty?: boolean
+  loaded?: boolean
+  children?: number
+}
+
+export interface WorkspaceDirectoryEntry {
+  path: string
+  name: string
+  kind: 'file' | 'directory'
+}
+
 export interface WorkspaceFileFolder {
   path: string
 }

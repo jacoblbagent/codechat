@@ -2033,7 +2033,36 @@ function chatContext() {
    Everything tool-related lives in ./tools; this binds it to the workspace,
    the open models and the editor so writes ride the same undo/save path as
    the user's own edits. */
-const { applyAgentEdit, agentHost } = createAgentTools({ workspace, models, editor, scheduleAutoSave: () => settingsState.scheduleAutoSave() })
+const { applyAgentEdit, agentHost } = createAgentTools({
+  workspace,
+  models,
+  editor,
+  scheduleAutoSave: () => settingsState.scheduleAutoSave(),
+  savePath: (path) => savePath(path),
+  onPathMoved: (from, to) => {
+    remapPathEverywhere(from, to)
+    renderTree()
+    renderTabs()
+    renderScm()
+    chat?.setActiveFile()
+  },
+  onPathsDeleted: (paths) => {
+    const deleted = new Set(paths)
+    for (const tabId of [...tabState.openTabs]) {
+      const sourcePath = isSpecialId(tabId) ? previewSource(tabId) : tabId
+      if (deleted.has(sourcePath)) closeTab(tabId)
+    }
+    for (const [path, model] of [...models]) {
+      if (!deleted.has(path)) continue
+      if (!model.isDisposed()) model.dispose()
+      models.delete(path)
+    }
+    renderTree()
+    renderTabs()
+    renderScm()
+    chat?.setActiveFile()
+  },
+})
 
 function openSettings(): void {
   settingsJson?.close()

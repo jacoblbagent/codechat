@@ -1,6 +1,16 @@
 
 import { BINARY_EXT, SKIP_DIRS, MAX_BYTES } from './constants'
-import type { WsFile, TreeNode, SearchHit, SearchOptions, RefreshFile, RefreshStats, WorkspaceRoot } from './types'
+import type {
+  WsFile,
+  TreeNode,
+  SearchHit,
+  SearchOptions,
+  RefreshFile,
+  RefreshStats,
+  WorkspaceRoot,
+  WorkspaceEntryInfo,
+  WorkspaceDirectoryEntry,
+} from './types'
 
 export function searchRegex(query: string, options: SearchOptions = {}): RegExp | null {
   const trimmedQuery = query.trim()
@@ -490,25 +500,356 @@ export function createWorkspace() {
     return { root, rel: path.slice(slashIndex + 1) }
   }
 
-  async function deleteFile(path: string): Promise<'disk' | 'memory'> {
-    if (!files.has(path)) throw new Error(`${path} is not in the workspace`)
-    let where: 'disk' | 'memory' = 'memory'
-    const located = rootFor(path)
-    if (located?.root.handle) {
-      const parts = located.rel.split('/')
-      const name = parts.pop() as string
-      try {
-        let directoryHandle: any = located.root.handle
-        for (const part of parts) directoryHandle = await directoryHandle.getDirectoryHandle(part)
-        await directoryHandle.removeEntry(name)
-        where = 'disk'
-      } catch (err) {
-        throw new Error(`Could not delete ${path}: ${(err as Error).message}`)
+  function cleanEntryPath(input: string, label = 'path'): string {
+    const normalized = input.replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, '')
+    if (!normalized) throw new Error(`${label} is required`)
+    if (normalized.includes('\u0000')) throw new Error(`${label} contains an invalid character`)
+    const parts = normalized.split('/')
+    if (parts.some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`${label} must stay inside the workspace`)
+    }
+    return parts.join('/')
+  }
+
+  function resolveNewEntryPath(input: string): string {
+    const normalized = cleanEntryPath(input)
+    const rooted = roots.some(
+      (rootCandidate) => normalized === rootCandidate.name || normalized.startsWith(`${rootCandidate.name}/`),
+    )
+    if (rooted || !roots.length) return normalized
+    return `${roots[0].name}/${normalized}`
+  }
+
+  function parentOf(path: string): string {
+    const slashIndex = path.lastIndexOf('/')
+    return slashIndex < 0 ? '' : path.slice(0, slashIndex)
+  }
+
+  function rootAndRel(path: string): { root: WorkspaceRoot; rel: string } | null {
+    const exactRoot = roots.find((rootCandidate) => rootCandidate.name === path)
+    if (exactRoot) return { root: exactRoot, rel: '' }
+    return rootFor(path)
+  }
+
+  function allDirectoryPaths(): string[] {
+    const directories = new Set<string>()
+    for (const root of roots) directories.add(root.name)
+    for (const directory of emptyDirs) directories.add(directory)
+    for (const filePath of files.keys()) {
+      const parts = filePath.split('/')
+      let current = ''
+      for (let index = 0; index < parts.length - 1; index++) {
+        current = current ? `${current}/${parts[index]}` : parts[index]
+        directories.add(current)
       }
     }
-    files.delete(path)
+    return [...directories].sort((first, second) => first.localeCompare(second))
+  }
+
+  function entryKind(path: string, directoryPaths = allDirectoryPaths()): 'file' | 'directory' | null {
+    if (files.has(path)) return 'file'
+    if (directoryPaths.includes(path)) return 'directory'
+    return null
+  }
+
+  function directoryEntries(pathInput: string): WorkspaceDirectoryEntry[] {
+    const path = pathInput ? cleanEntryPath(pathInput) : ''
+    const directories = allDirectoryPaths()
+    if (path && !directories.includes(path)) {
+      if (files.has(path)) throw new Error(`${path} is a file, not a folder`)
+      throw new Error(`no such folder: ${path}`)
+    }
+    const children = new Map<string, WorkspaceDirectoryEntry>()
+    for (const directory of directories) {
+      if (directory === path || parentOf(directory) !== path) continue
+      children.set(directory, { path: directory, name: directory.split('/').pop()!, kind: 'directory' })
+    }
+    for (const filePath of files.keys()) {
+      if (parentOf(filePath) !== path || children.has(filePath)) continue
+      children.set(filePath, { path: filePath, name: filePath.split('/').pop()!, kind: 'file' })
+    }
+    return [...children.values()].sort((first, second) => {
+      if (first.kind !== second.kind) return first.kind === 'directory' ? -1 : 1
+      return first.name.localeCompare(second.name, undefined, { numeric: true })
+    })
+  }
+
+  async function statPath(pathInput: string): Promise<WorkspaceEntryInfo | null> {
+    const path = cleanEntryPath(pathInput)
+    const file = files.get(path)
+    if (file) {
+      const info: WorkspaceEntryInfo = {
+        path,
+        name: file.name,
+        kind: 'file',
+        binary: !!file.binary,
+        dirty: file.content !== file.original,
+        loaded: !file.lazy,
+      }
+      if (file.handle) {
+        try {
+          const diskFile = await file.handle.getFile()
+          info.size = diskFile.size
+          info.lastModified = diskFile.lastModified
+        } catch {
+          // The in-memory entry is still useful when the backing file is gone.
+        }
+      }
+      if (info.size === undefined && !file.binary && !file.lazy) {
+        info.size = new TextEncoder().encode(file.content).length
+      }
+      return info
+    }
+    if (!allDirectoryPaths().includes(path)) return null
+    return {
+      path,
+      name: path.split('/').pop()!,
+      kind: 'directory',
+      children: directoryEntries(path).length,
+    }
+  }
+
+  async function directoryHandleAt(path: string, create: boolean): Promise<any | null> {
+    const located = rootAndRel(path)
+    if (!located?.root.handle) return null
+    let directoryHandle: any = located.root.handle
+    if (!located.rel) return directoryHandle
+    for (const part of located.rel.split('/')) {
+      directoryHandle = await directoryHandle.getDirectoryHandle(part, create ? { create: true } : undefined)
+    }
+    return directoryHandle
+  }
+
+  async function writeFileToDisk(path: string, data: string | Blob): Promise<FileSystemFileHandle | undefined> {
+    const parentPath = parentOf(path)
+    if (!parentPath) return undefined
+    const directoryHandle = await directoryHandleAt(parentPath, true)
+    if (!directoryHandle) return undefined
+    const name = path.split('/').pop()!
+    const fileHandle = (await directoryHandle.getFileHandle(name, { create: true })) as FileSystemFileHandle
+    const writable = await fileHandle.createWritable()
+    try {
+      await writable.write(data)
+      await writable.close()
+    } catch (error) {
+      try {
+        await writable.abort()
+      } catch {
+        // The original write error is the useful one.
+      }
+      throw error
+    }
+    return fileHandle
+  }
+
+  async function removeDiskEntry(path: string, recursive: boolean): Promise<boolean> {
+    const located = rootAndRel(path)
+    if (!located?.root.handle) return false
+    const parentPath = parentOf(path)
+    if (!parentPath) throw new Error('The workspace root cannot be removed')
+    const directoryHandle = await directoryHandleAt(parentPath, false)
+    if (!directoryHandle) return false
+    await directoryHandle.removeEntry(path.split('/').pop()!, { recursive })
+    return true
+  }
+
+  async function removePath(
+    pathInput: string,
+    options: { recursive?: boolean; expect?: 'file' | 'directory' } = {},
+  ): Promise<'disk' | 'memory'> {
+    const path = cleanEntryPath(pathInput)
+    const kind = entryKind(path)
+    if (!kind) throw new Error(`${path} is not in the workspace`)
+    if (options.expect && kind !== options.expect) {
+      throw new Error(`${path} is ${kind === 'file' ? 'a file' : 'a folder'}, not ${options.expect === 'file' ? 'a file' : 'a folder'}`)
+    }
+    if (roots.some((rootCandidate) => rootCandidate.name === path)) {
+      throw new Error('The workspace root cannot be removed')
+    }
+    if (kind === 'directory' && !options.recursive) {
+      const prefix = `${path}/`
+      const hasChildren =
+        [...files.keys()].some((filePath) => filePath.startsWith(prefix)) ||
+        allDirectoryPaths().some((directory) => directory !== path && directory.startsWith(prefix))
+      if (hasChildren) throw new Error(`${path} is not empty — pass recursive: true to delete it and its contents`)
+    }
+
+    let where: 'disk' | 'memory' = 'memory'
+    try {
+      if (await removeDiskEntry(path, kind === 'directory' && !!options.recursive)) where = 'disk'
+    } catch (error) {
+      throw new Error(`Could not delete ${path}: ${(error as Error).message}`)
+    }
+
+    if (kind === 'file') {
+      files.delete(path)
+    } else {
+      const prefix = `${path}/`
+      for (const filePath of [...files.keys()]) {
+        if (filePath.startsWith(prefix)) files.delete(filePath)
+      }
+      for (const directory of [...emptyDirs]) {
+        if (directory === path || directory.startsWith(prefix)) emptyDirs.delete(directory)
+      }
+      for (const directory of [...expanded]) {
+        if (directory === path || directory.startsWith(prefix)) expanded.delete(directory)
+      }
+      for (const lazyRoot of [...lazyRoots]) {
+        if (lazyRoot === prefix || lazyRoot.startsWith(prefix)) lazyRoots.delete(lazyRoot)
+      }
+    }
     emit()
     return where
+  }
+
+  async function deleteFile(path: string): Promise<'disk' | 'memory'> {
+    return removePath(path, { expect: 'file' })
+  }
+
+  async function copyPath(sourceInput: string, destinationInput: string, preserveState = false): Promise<string> {
+    const source = cleanEntryPath(sourceInput, 'source')
+    const sourceKind = entryKind(source)
+    if (!sourceKind) throw new Error(`${source} is not in the workspace`)
+    if (roots.some((rootCandidate) => rootCandidate.name === source)) {
+      throw new Error('The workspace root cannot be copied')
+    }
+    const destination = resolveNewEntryPath(destinationInput)
+    if (destination === source) throw new Error('Source and destination are the same path')
+    if (entryKind(destination)) throw new Error(`${destination} already exists`)
+    if (sourceKind === 'directory' && destination.startsWith(`${source}/`)) {
+      throw new Error('A folder cannot be copied inside itself')
+    }
+    const destinationParent = parentOf(destination)
+    if (destinationParent && entryKind(destinationParent) === 'file') {
+      throw new Error(`${destinationParent} is a file, not a folder`)
+    }
+
+    const destinationRoot = rootAndRel(destination)?.root
+    const destinationOnDisk = !!destinationRoot?.handle
+    let wroteDestination = false
+
+    try {
+      if (sourceKind === 'file') {
+        const sourceEntry = files.get(source)!
+        if (sourceEntry.lazy) await ensureLoaded(source)
+        const fresh = files.get(source)!
+        let data: string | Blob = fresh.content
+        if (fresh.binary) {
+          if (!fresh.handle) {
+            if (destinationOnDisk) throw new Error(`${source} is binary but has no readable file behind it`)
+            data = ''
+          } else {
+            data = await fresh.handle.getFile()
+          }
+        } else if (preserveState) {
+          data = fresh.original
+        }
+
+        let targetHandle: FileSystemFileHandle | undefined
+        if (destinationOnDisk) {
+          wroteDestination = true
+          targetHandle = await writeFileToDisk(destination, data)
+        }
+        if (fresh.binary) {
+          putBinary(destination, targetHandle)
+        } else {
+          put(destination, fresh.content, targetHandle)
+          if (preserveState) files.get(destination)!.original = fresh.original
+        }
+      } else {
+        const prefix = `${source}/`
+        const sourceDirectories = allDirectoryPaths().filter(
+          (directory) => directory === source || directory.startsWith(prefix),
+        )
+        const sourceFiles = [...files.keys()].filter((filePath) => filePath.startsWith(prefix))
+        const targetDirectories = sourceDirectories.map(
+          (directory) => `${destination}${directory.slice(source.length)}`,
+        )
+
+        if (destinationOnDisk) {
+          for (const directory of targetDirectories) {
+            wroteDestination = true
+            await directoryHandleAt(directory, true)
+          }
+        }
+
+        const copiedFiles: Array<{ sourcePath: string; targetPath: string; handle?: FileSystemFileHandle }> = []
+        for (const sourcePath of sourceFiles) {
+          const sourceEntry = files.get(sourcePath)!
+          if (sourceEntry.lazy) await ensureLoaded(sourcePath)
+          const fresh = files.get(sourcePath)!
+          let data: string | Blob = fresh.content
+          if (fresh.binary) {
+            if (!fresh.handle) {
+              if (destinationOnDisk) throw new Error(`${sourcePath} is binary but has no readable file behind it`)
+              data = ''
+            } else {
+              data = await fresh.handle.getFile()
+            }
+          } else if (preserveState) {
+            data = fresh.original
+          }
+          const targetPath = `${destination}${sourcePath.slice(source.length)}`
+          const handle = destinationOnDisk ? await writeFileToDisk(targetPath, data) : undefined
+          copiedFiles.push({ sourcePath, targetPath, handle })
+        }
+
+        for (const directory of targetDirectories) {
+          emptyDirs.add(directory)
+          expanded.add(directory)
+        }
+        for (const copied of copiedFiles) {
+          const fresh = files.get(copied.sourcePath)!
+          if (fresh.binary) {
+            putBinary(copied.targetPath, copied.handle)
+          } else {
+            put(copied.targetPath, fresh.content, copied.handle)
+            if (preserveState) files.get(copied.targetPath)!.original = fresh.original
+          }
+        }
+      }
+      emit()
+      return destination
+    } catch (error) {
+      if (wroteDestination && destinationOnDisk) {
+        try {
+          await removeDiskEntry(destination, true)
+        } catch {
+          // Best-effort rollback; the original error is more useful.
+        }
+      }
+      throw error
+    }
+  }
+
+  async function movePath(sourceInput: string, destinationInput: string): Promise<string> {
+    const source = cleanEntryPath(sourceInput, 'source')
+    const sourceKind = entryKind(source)
+    if (!sourceKind) throw new Error(`${source} is not in the workspace`)
+    const destination = resolveNewEntryPath(destinationInput)
+    if (destination === source) return source
+    if (entryKind(destination)) throw new Error(`${destination} already exists`)
+    if (sourceKind === 'directory' && destination.startsWith(`${source}/`)) {
+      throw new Error('A folder cannot be moved inside itself')
+    }
+
+    if (parentOf(source) === parentOf(destination)) {
+      const newName = destination.slice(destination.lastIndexOf('/') + 1)
+      return rename(source, newName)
+    }
+
+    await copyPath(source, destination, true)
+    try {
+      await removePath(source, { recursive: sourceKind === 'directory' })
+    } catch (error) {
+      try {
+        await removePath(destination, { recursive: sourceKind === 'directory' })
+      } catch {
+        // Best-effort rollback; the original error is more useful.
+      }
+      throw error
+    }
+    return destination
   }
 
   async function rename(path: string, newName: string): Promise<string> {
@@ -586,6 +927,42 @@ export function createWorkspace() {
     }
     emit()
     return newPath
+  }
+
+  async function createFile(path: string, content = ''): Promise<'disk' | 'memory'> {
+    let target = path.replace(/^\/+/, '').trim()
+    if (!target) throw new Error('A file name is required.')
+    if (!roots.some((rootCandidate) => target === rootCandidate.name || target.startsWith(`${rootCandidate.name}/`))) {
+      target = roots[0] ? `${roots[0].name}/${target}` : target
+    }
+    if (files.has(target)) throw new Error(`${target} already exists.`)
+    const located = rootFor(target)
+    if (located?.root.handle) {
+      const relParts = located.rel.split('/')
+      const name = relParts.pop() as string
+      try {
+        let directoryHandle: any = located.root.handle
+        for (const part of relParts) directoryHandle = await directoryHandle.getDirectoryHandle(part, { create: true })
+        const fileHandle = await directoryHandle.getFileHandle(name, { create: true })
+        const writable = await fileHandle.createWritable()
+        await writable.write(content)
+        await writable.close()
+        put(target, content, fileHandle)
+        const expandedParts = target.split('/')
+        expandedParts.pop()
+        let expandedPath = ''
+        for (const partName of expandedParts) {
+          expandedPath = expandedPath ? `${expandedPath}/${partName}` : partName
+          expanded.add(expandedPath)
+        }
+        emit()
+        return 'disk'
+      } catch (err) {
+        throw new Error(`Could not create ${target} on disk: ${(err as Error).message}`)
+      }
+    }
+    create(target, content)
+    return 'memory'
   }
 
   function create(path: string, content = ''): void {
@@ -842,9 +1219,17 @@ export function createWorkspace() {
     isDirty,
     save,
     rootFor,
+    resolveNewPath: resolveNewEntryPath,
+    directoryPaths: allDirectoryPaths,
+    listDirectory: directoryEntries,
+    stat: statPath,
     delete: deleteFile,
+    deletePath: removePath,
+    copy: copyPath,
+    move: movePath,
     rename,
     create,
+    createFile,
     createFolder,
     toggleDir,
     isCollapsed,

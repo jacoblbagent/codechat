@@ -117,20 +117,29 @@ function createHostFileHandle(initialPath: string): HostFileHandleLike {
       if (!BRIDGE) throw new Error('Host folders are only available from the dev server')
       const response = await fetch(`${BASE}/api/host/read?path=${encodeURIComponent(path)}`)
       if (!response.ok) throw new Error(`Could not read ${path.split('/').pop() || path}`)
-      return new File([await response.text()], path.split('/').pop() || path, { type: 'text/plain' })
+      return new File([await response.arrayBuffer()], path.split('/').pop() || path, { type: 'application/octet-stream' })
     },
 
-    async createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> {
-      let buffer = ''
+    async createWritable(): Promise<{ write(data: string | Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }> {
+      const chunks: Array<string | Blob> = []
       return {
-        write: async (data: string) => {
-          buffer += data
+        write: async (data: string | Blob) => {
+          chunks.push(data)
         },
         close: async () => {
-          await post('write', { path, content: buffer })
+          if (chunks.every((chunk): chunk is string => typeof chunk === 'string')) {
+            await post('write', { path, content: chunks.join('') })
+            return
+          }
+          const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
+          let binary = ''
+          for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+          }
+          await post('write', { path, contentBase64: btoa(binary) })
         },
         abort: async () => {
-          buffer = ''
+          chunks.length = 0
         },
       }
     },
@@ -170,12 +179,12 @@ function createHostDirectoryHandle(initialPath: string): HostDirectoryHandleLike
       return createHostDirectoryHandle(child)
     },
 
-    async getFileHandle(name: string): Promise<HostFileHandleLike> {
+    async getFileHandle(name: string, _options?: { create?: boolean }): Promise<HostFileHandleLike> {
       return createHostFileHandle(joinPath(path, name))
     },
 
-    async removeEntry(name: string): Promise<void> {
-      await post('delete', { path: joinPath(path, name) })
+    async removeEntry(name: string, options?: { recursive?: boolean }): Promise<void> {
+      await post('delete', { path: joinPath(path, name), recursive: !!options?.recursive })
     },
 
     async move(newName: string): Promise<void> {

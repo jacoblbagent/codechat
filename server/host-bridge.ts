@@ -430,9 +430,9 @@ export async function handleHostRequest(
       if (!info.isFile()) throw Object.assign(new Error('Not a file'), { status: 400 })
       if (info.size > MAX_FILE) throw Object.assign(new Error('File is too large to open'), { status: 413 })
       response.statusCode = 200
-      response.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      response.setHeader('Content-Type', 'application/octet-stream')
       response.setHeader('Cache-Control', 'no-store')
-      response.end(await fsp.readFile(file, 'utf8'))
+      response.end(await fsp.readFile(file))
       return true
     }
 
@@ -470,8 +470,16 @@ export async function handleHostRequest(
       if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
       const body = await readJsonBody(request)
       const file = confineToRoot(root, String(body.path ?? ''))
-      if (typeof body.content !== 'string') throw Object.assign(new Error('content must be a string'), { status: 400 })
       await fsp.mkdir(path.dirname(file), { recursive: true })
+      if (typeof body.contentBase64 === 'string') {
+        const data = Buffer.from(body.contentBase64, 'base64')
+        await fsp.writeFile(file, data)
+        sendJson(response, 200, { path: file, bytes: data.byteLength })
+        return true
+      }
+      if (typeof body.content !== 'string') {
+        throw Object.assign(new Error('content must be a string or contentBase64'), { status: 400 })
+      }
       await fsp.writeFile(file, body.content, 'utf8')
       sendJson(response, 200, { path: file, bytes: Buffer.byteLength(body.content) })
       return true
@@ -486,16 +494,21 @@ export async function handleHostRequest(
       return true
     }
 
-    // Deleting a file only. A folder goes through the browser's own handle when
-    // one exists; a recursive rm from here would be too easy to aim badly.
+    // File deletion is the default; directory deletion must be explicit. An
+    // empty directory can go without `recursive`, while a non-empty one needs
+    // the caller to say so (the agent tool requires recursive: true).
     case 'delete': {
       if (request.method !== 'POST') throw Object.assign(new Error('POST required'), { status: 405 })
       const body = await readJsonBody(request)
       const file = confineToRoot(root, String(body.path ?? ''))
       if (file === root) throw Object.assign(new Error('Refusing to delete the root'), { status: 400 })
-      const info = await fsp.stat(file)
-      if (info.isDirectory()) throw Object.assign(new Error('Only files can be deleted'), { status: 400 })
-      await fsp.unlink(file)
+      const info = await fsp.lstat(file)
+      if (info.isDirectory()) {
+        if (body.recursive === true) await fsp.rm(file, { recursive: true, force: false })
+        else await fsp.rmdir(file)
+      } else {
+        await fsp.unlink(file)
+      }
       sendJson(response, 200, { path: file })
       return true
     }

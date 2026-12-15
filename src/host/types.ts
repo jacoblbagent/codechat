@@ -38,7 +38,7 @@ export interface HostFileHandleLike {
   isHostHandle: true
   name: string
   getFile(): Promise<File>
-  createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>
+  createWritable(): Promise<{ write(data: string | Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }>
   move(newName: string): Promise<void>
 }
 
@@ -49,8 +49,8 @@ export interface HostDirectoryHandleLike {
   name: string
   values(): AsyncGenerator<HostDirectoryHandleLike>
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<HostDirectoryHandleLike>
-  getFileHandle(name: string): Promise<HostFileHandleLike>
-  removeEntry(name: string): Promise<void>
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<HostFileHandleLike>
+  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>
   move(newName: string): Promise<void>
 }
 

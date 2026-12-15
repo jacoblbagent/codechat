@@ -9,12 +9,35 @@ export interface AgentToolResult {
   output: string
 }
 
+export interface ReadFileOptions {
+  startLine?: number
+  endLine?: number
+}
+
+export interface SearchFilesOptions {
+  path?: string
+  regex?: boolean
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  maxResults?: number
+}
+
 export interface AgentHost {
   listFiles(prefix: string): string | Promise<string>
-  readFile(path: string): Promise<AgentToolResult>
+  listDirectory(path: string, recursive: boolean): string | Promise<string>
+  findFiles(pattern: string): string | Promise<string>
+  readFile(path: string, options?: ReadFileOptions): Promise<AgentToolResult>
   editFile(path: string, oldString: string, newString: string): Promise<AgentToolResult>
   writeFile(path: string, content: string): Promise<AgentToolResult>
-  searchFiles(query: string): Promise<AgentToolResult>
+  appendFile(path: string, content: string): Promise<AgentToolResult>
+  searchFiles(query: string, options?: SearchFilesOptions): Promise<AgentToolResult>
+  fileInfo(path: string): Promise<AgentToolResult>
+  createDirectory(path: string): Promise<AgentToolResult>
+  deleteFile(path: string): Promise<AgentToolResult>
+  deleteDirectory(path: string, recursive: boolean): Promise<AgentToolResult>
+  movePath(source: string, destination: string): Promise<AgentToolResult>
+  copyPath(source: string, destination: string): Promise<AgentToolResult>
+  renameFile(path: string, newName: string): Promise<AgentToolResult>
 }
 
 export interface ToolkitDeps {
@@ -22,6 +45,9 @@ export interface ToolkitDeps {
   models: Map<string, monaco.editor.ITextModel>
   editor: monaco.editor.IStandaloneCodeEditor
   scheduleAutoSave(): void
+  savePath?: (path: string) => Promise<unknown> | void
+  onPathMoved?: (from: string, to: string) => void
+  onPathsDeleted?: (paths: string[]) => void
 }
 
 export interface AgentTools {
