@@ -17,10 +17,8 @@
  * refused, so a page on another origin cannot drive this shell.
  */
 
-import * as os from 'node:os'
-import * as path from 'node:path'
 import * as pty from 'node-pty'
-import { WebSocketServer, type WebSocket } from 'ws'
+import { WebSocketServer } from 'ws'
 import type { Plugin } from 'vite'
 import { confineToRoot, resolveSharedRoot } from './host-bridge.js'
 

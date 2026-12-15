@@ -1,6 +1,6 @@
-import type { monaco } from '../monaco/monaco'
+import type { ThemeName } from '../monaco'
+import type { monaco } from '../monaco'
 import type { ChatPanel } from '../chats'
-import type { UiState } from '../types'
 
 export interface LayoutDeps {
   elements: LayoutElements
@@ -21,3 +21,13 @@ export interface LayoutElements {
   sidebarResizer: HTMLElement
   editorHost: HTMLElement
 }
+
+export interface UiState {
+  chatCollapsed: boolean
+  sidebarCollapsed: boolean
+  chatWidth: number
+  sidebarWidth: number
+  theme: ThemeName
+}
+
+export type ViewName = 'explorer' | 'search' | 'scm'

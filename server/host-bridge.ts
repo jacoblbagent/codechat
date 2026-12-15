@@ -132,7 +132,7 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 }
 
 /** Walk a folder on this host, skipping what the editor could not use anyway. */
-async function readFolderTree(root: string, directoryPath: string): Promise<{ files: TreeFile[]; skipped: number; skippedDirs: string[] }> {
+async function readFolderTree(directoryPath: string): Promise<{ files: TreeFile[]; skipped: number; skippedDirs: string[] }> {
   const files: TreeFile[] = []
   const skippedDirs: string[] = []
   let skipped = 0
@@ -205,7 +205,7 @@ async function readFolderTree(root: string, directoryPath: string): Promise<{ fi
  * demand. Unlike readFolderTree this descends into node_modules itself, but still
  * skips the other noise dirs and never follows symlinks.
  */
-async function walkFilePaths(root: string, directoryPath: string): Promise<{ files: Array<{ path: string; binary?: boolean }>; skipped: number; truncated: boolean }> {
+async function walkFilePaths(directoryPath: string): Promise<{ files: Array<{ path: string; binary?: boolean }>; skipped: number; truncated: boolean }> {
   const files: Array<{ path: string; binary?: boolean }> = []
   let skipped = 0
   let truncated = false
@@ -284,23 +284,6 @@ async function gitToplevel(directoryPath: string): Promise<string | null> {
   } catch {
     return null
   }
-}
-
-/** A client-supplied file path resolved inside `dir`, or a 400 error. */
-function confineRelativePath(directoryPath: string, relativePath: string): string {
-  if (!relativePath || path.isAbsolute(relativePath)) {
-    throw Object.assign(new Error('file must be a relative path'), { status: 400 })
-  }
-  const absolutePath = path.resolve(directoryPath, relativePath)
-  if (!pathWithinRoot(directoryPath, absolutePath)) {
-    throw Object.assign(new Error('file escapes the workspace'), { status: 400 })
-  }
-  return absolutePath
-}
-
-/** Relative, posix-separated path of `abs` inside the repo toplevel. */
-function repoRelativePath(topLevelPath: string, absolutePath: string): string {
-  return path.relative(topLevelPath, absolutePath).split(path.sep).join('/')
 }
 
 interface GitFileEntry {
@@ -412,14 +395,14 @@ export async function handleHostRequest(
 
     case 'tree': {
       const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
-      const { files, skipped, skippedDirs } = await readFolderTree(root, directoryPath)
+      const { files, skipped, skippedDirs } = await readFolderTree(directoryPath)
       sendJson(response, 200, { root: directoryPath, name: path.basename(directoryPath) || directoryPath, files, skipped, skippedDirs })
       return true
     }
 
     case 'paths': {
       const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
-      const { files, skipped, truncated } = await walkFilePaths(root, directoryPath)
+      const { files, skipped, truncated } = await walkFilePaths(directoryPath)
       sendJson(response, 200, { root: directoryPath, name: path.basename(directoryPath) || directoryPath, files, skipped, truncated })
       return true
     }
@@ -682,6 +665,24 @@ export async function handleHostRequest(
           return { id: commitId, subject: subject ?? '', at: Number(commitAt) * 1000 }
         })
       sendJson(response, 200, { commits })
+      return true
+    }
+
+    case 'git-ignored': {
+      const directoryPath = confineToRoot(root, requestUrl.searchParams.get('path') || '')
+      const topLevelPath = await gitToplevel(directoryPath)
+      if (!topLevelPath) {
+        sendJson(response, 200, { ignored: [] })
+        return true
+      }
+      let outText = ''
+      try {
+        outText = await runGit(topLevelPath, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'])
+      } catch {
+        outText = ''
+      }
+      const ignored = outText.split('\0').filter(Boolean)
+      sendJson(response, 200, { ignored })
       return true
     }
 

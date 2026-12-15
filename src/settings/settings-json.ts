@@ -1,12 +1,12 @@
 
-import { editorOptions, monaco } from '../monaco/monaco'
+import { editorOptions, monaco } from '../monaco'
 import { ALL_SETTINGS } from './settings'
 import type { SettingDef, ParseResult, SettingsJsonDeps } from './types'
 import { APPLY_DELAY, MODEL_URI } from './constants'
 
 export const JSON_SETTINGS: SettingDef[] = ALL_SETTINGS.filter((setting) => setting.type !== 'info')
 
-export function serializeSettings(getValue: (setting: SettingDef) => unknown): string {
+function serializeSettings(getValue: (setting: SettingDef) => unknown): string {
   const output: Record<string, unknown> = {}
   for (const setting of JSON_SETTINGS) output[setting.id] = getValue(setting)
   return `${JSON.stringify(output, null, 2)}\n`
@@ -70,7 +70,7 @@ export function parseSettings(text: string): ParseResult {
   return result
 }
 
-export function patchValue(text: string, settingId: string, valueText: string): string | null {
+function patchValue(text: string, settingId: string, valueText: string): string | null {
   const keyJson = JSON.stringify(settingId)
   const escaped = keyJson.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const regex = new RegExp(`^(\\s*)(${escaped})(\\s*:\\s*)([^\\n]*?)(,?)(\\s*)$`, 'm')

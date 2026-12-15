@@ -1,4 +1,7 @@
-import { highlightCode } from './monaco/highlight'
+import { highlightCode } from '../monaco/highlight'
+import { escapeHtml } from './escape'
+
+export { escapeHtml } from './escape'
 
 export interface RenderedMarkdown {
   html: string
@@ -7,18 +10,6 @@ export interface RenderedMarkdown {
 
 export interface RenderOptions {
   isFileRef?: (code: string) => boolean
-}
-
-const ESC: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-}
-
-export function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => ESC[char])
 }
 
 function inline(source: string, isFileRef?: (code: string) => boolean): string {

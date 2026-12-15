@@ -101,11 +101,11 @@ async function openPanel(workingDirectory: string): Promise<void> {
   terminalInstance?.focus()
 }
 
-export function closeTerminal(): void {
+function closeTerminal(): void {
   panel()?.classList.add('is-hidden')
 }
 
-export function isTerminalOpen(): boolean {
+function isTerminalOpen(): boolean {
   const panelElement = panel()
   return !!panelElement && !panelElement.classList.contains('is-hidden')
 }
@@ -116,7 +116,7 @@ export async function toggleTerminal(workingDirectory: string): Promise<void> {
   await opening
 }
 
-export async function restartTerminal(): Promise<void> {
+async function restartTerminal(): Promise<void> {
   if (socket && socket.readyState === WebSocket.OPEN) socket.close()
   dead = true
   const wasOpen = isTerminalOpen()

@@ -1,8 +1,6 @@
-import { setMonacoTheme } from '../monaco/monaco'
-import { THEME_TITLE } from '../constants'
-import type { ViewName } from '../types'
-import type { UiState } from '../types'
-import type { LayoutDeps } from './types'
+import { setMonacoTheme } from '../monaco'
+import { THEME_TITLE } from './constants'
+import type { LayoutDeps, UiState, ViewName } from './types'
 import {
   ACTIVITY_BAR_W,
   CHAT_CLOSE_W,
@@ -332,3 +330,6 @@ export function installResizers(): void {
   )
 }
 
+
+export * from './constants'
+export * from './types'

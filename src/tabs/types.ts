@@ -1,11 +1,12 @@
-import type { monaco } from '../monaco/monaco'
-import type { MenuEntry } from '../types'
-import type { createWorkspace } from '../workspace/workspace'
+import type { monaco } from '../monaco'
+import type { MenuEntry } from '../ui'
+import type { createWorkspace } from '../workspace'
 
 export type Workspace = ReturnType<typeof createWorkspace>
 
 export interface TabsElements {
   tabs: HTMLElement
+  tabSelectionCount: HTMLElement | null
   welcome: HTMLElement
   mdPreview: HTMLElement
   htmlPreview: HTMLIFrameElement
@@ -33,4 +34,10 @@ export interface TabsDeps {
   saveFromMenu: (path: string) => void
   deleteFromMenu: (path: string) => void
   escapeHtml: (rawText: string) => string
+}
+
+export interface Session {
+  root: string
+  tabs: string[]
+  active: string | null
 }

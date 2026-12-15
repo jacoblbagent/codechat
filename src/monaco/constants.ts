@@ -202,14 +202,6 @@ export const LANG_ALIASES: Record<string, string> = {
   svelte: 'xml',
 }
 
-export const ESC: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-}
-
 export const LEGEND = ['function', 'type', 'constant', 'property'] as const
 
 export const PRIMITIVES = new Set([
@@ -227,3 +219,6 @@ export const RESERVED = new Set([
 ])
 
 export const IDENT = /[A-Za-z_$][\w$]*/y
+
+export const CURSOR_SETTLE_MS = 350
+export const CURSOR_HISTORY_MAX = 60

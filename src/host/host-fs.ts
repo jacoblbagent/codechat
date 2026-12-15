@@ -1,6 +1,9 @@
 
 import { BASE, BRIDGE, LAST_KEY } from './constants'
-import type { HostEntry, HostInfo, HostTree, HostOpen, HostPaths, HostFileHandleLike, HostDirectoryHandleLike, GitFileEntry, GitStatus, GitCommitEntry } from './types'
+import { joinPath } from '../lib/paths'
+
+export { joinPath }
+import type { HostEntry, HostInfo, HostTree, HostOpen, HostPaths, HostFileHandleLike, HostDirectoryHandleLike, GitStatus, GitCommitEntry } from './types'
 
 async function request<ResultType>(route: string, init?: RequestInit): Promise<ResultType> {
   if (!BRIDGE) throw new Error('Host folders are only available from the dev server')
@@ -23,12 +26,6 @@ function post<ResultType>(route: string, body: unknown): Promise<ResultType> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-}
-
-export function joinPath(directoryPath: string, relativePath: string): string {
-  const base = directoryPath.replace(/\/+$/, '')
-  const tail = relativePath.replace(/^\/+/, '')
-  return tail ? `${base}/${tail}` : base
 }
 
 let infoPromise: Promise<HostInfo | null> | null = null
@@ -226,6 +223,10 @@ export function gitFileDiff(
 
 export function gitLog(directoryPath: string, limit = 30): Promise<{ commits: GitCommitEntry[] }> {
   return request(`git-log?path=${encodeURIComponent(directoryPath)}&limit=${limit}`)
+}
+
+export function gitIgnored(directoryPath: string): Promise<{ ignored: string[] }> {
+  return request<{ ignored: string[] }>(`git-ignored?path=${encodeURIComponent(directoryPath)}`)
 }
 
 export function gitStage(directoryPath: string, file?: string): Promise<{ ok: true }> {

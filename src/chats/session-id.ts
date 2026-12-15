@@ -1,8 +1,5 @@
-import { copyText } from './clipboard'
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
-}
+import { copyText } from '../lib/clipboard'
+import { escapeHtml } from '../lib/escape'
 
 export function createSessionIdPopover() {
   const popover = document.createElement('div')

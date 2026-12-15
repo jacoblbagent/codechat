@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from '../ollama'
+
 
 export type Scope = 'vscode' | 'app'
 
@@ -51,4 +53,10 @@ export interface SettingsUiDeps {
   reset: (setting: SettingDef) => void
   liveSelect?: (setting: SettingDef, host: HTMLElement, label: HTMLLabelElement) => () => void
   liveInfo?: (setting: SettingDef, host: HTMLElement, label: HTMLLabelElement) => () => void
+}
+
+export interface Settings {
+  model: string
+  reasoning: ReasoningEffort
+  core: Record<string, unknown>
 }

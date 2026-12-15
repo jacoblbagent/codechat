@@ -1,11 +1,9 @@
-import { searchRegex, expandReplacement, adjustCase } from '../workspace/workspace'
-import { fileIcon } from '../monaco/monaco'
-import { TWISTY, REPLACE_ICON } from '../constants'
+import { searchRegex, expandReplacement, adjustCase } from '../workspace'
+import { fileIcon } from '../monaco'
 import { toast } from '../ui'
 import { openFile } from '../tabs'
-import type { SearchHit, SearchOptions } from '../workspace/types'
-import type { Segment } from '../types'
-import type { SearchDeps } from './types'
+import type { SearchHit, SearchOptions } from '../workspace'
+import type { SearchDeps, Segment } from './types'
 import {
   SEARCH_DEBOUNCE_MS,
   SEARCH_HISTORY_KEY,
@@ -13,6 +11,8 @@ import {
   SNIPPET_CHROME_PX,
   SNIPPET_CHROME_PX_REPLACE,
   SNIPPET_PX_PER_CHAR,
+  TWISTY,
+  REPLACE_ICON,
 } from './constants'
 
 let deps: SearchDeps | null = null
@@ -289,7 +289,13 @@ function doReplace(scopePath?: string): void {
 
 function revealHit(searchHit: SearchHit): void {
   openFile(searchHit.path)
-  setTimeout(() => {
+  let attempts = 0
+  const settle = (): void => {
+    if (!editor().getModel()) {
+      if (++attempts < 600) requestAnimationFrame(settle)
+      return
+    }
+    editor().layout()
     editor().revealLineInCenter(searchHit.line)
     const matchCol = searchHit.col + 1
     editor().setSelection({
@@ -299,7 +305,8 @@ function revealHit(searchHit: SearchHit): void {
       endColumn: matchCol + Math.max(searchHit.matchLen, 1),
     })
     editor().focus()
-  }, 30)
+  }
+  requestAnimationFrame(() => requestAnimationFrame(settle))
 }
 
 /* ═══ Wiring (called once at boot) ═══ */
@@ -367,3 +374,6 @@ export function installSearchListeners(): void {
   })
   document.getElementById('replace-all-btn')?.addEventListener('click', () => doReplace())
 }
+
+export * from './constants'
+export * from './types'

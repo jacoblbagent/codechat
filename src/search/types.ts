@@ -1,5 +1,5 @@
-import type { monaco } from '../monaco/monaco'
-import type { createWorkspace } from '../workspace/workspace'
+import type { monaco } from '../monaco'
+import type { createWorkspace } from '../workspace'
 
 export type Workspace = ReturnType<typeof createWorkspace>
 
@@ -18,3 +18,5 @@ export interface SearchDeps {
   applyAgentEdit: (path: string, next: string) => void
   escapeHtml: (rawText: string) => string
 }
+
+export interface Segment { text: string; kind: 'plain' | 'match' | 'ins' }

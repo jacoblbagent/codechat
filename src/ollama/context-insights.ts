@@ -1,15 +1,12 @@
+import { escapeHtml } from '../lib/escape'
 import { cachedModels, formatContext, loadModels } from './models'
 import type { ContextInsightsData } from './types'
-
-function esc(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
-}
 
 function fmt(value: number | undefined): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '—'
 }
 
-export function createContextInsights(anchor: HTMLElement, getData: () => ContextInsightsData) {
+export function createContextInsights(anchor: HTMLElement, getData: () => ContextInsightsData, closeOthers?: () => void) {
   const popover = document.createElement('div')
   let open = false
   let loading = false
@@ -110,8 +107,8 @@ export function createContextInsights(anchor: HTMLElement, getData: () => Contex
         </div>
         <div class="ci-bar-label">${usedPct != null ? `${usedPct}% of window on the last turn` : data.usage ? 'no prompt tokens reported' : 'no turn yet'}</div>
         <div class="ci-note">Window is the model’s token budget (tokens). Context block is the raw text injected with the next message (chars, ~4 chars/token, capped here) — the two are different units and different things.</div>
-        ${rows.map(([label, text]) => `<div class="ci-row"><span class="ci-k">${esc(label)}</span><span class="ci-v" title="${esc(text)}">${esc(text)}</span></div>`).join('')}
-        ${model ? `<div class="ci-foot">${esc(model.parameterSize || '')}${model.quantization ? ` · ${esc(model.quantization)}` : ''}</div>` : ''}
+        ${rows.map(([label, text]) => `<div class="ci-row"><span class="ci-k">${escapeHtml(label)}</span><span class="ci-v" title="${escapeHtml(text)}">${escapeHtml(text)}</span></div>`).join('')}
+        ${model ? `<div class="ci-foot">${escapeHtml(model.parameterSize || '')}${model.quantization ? ` · ${escapeHtml(model.quantization)}` : ''}</div>` : ''}
       </div>`
     popover.querySelector('.ci-refresh')?.addEventListener('click', (e) => {
       e.stopPropagation()
@@ -121,6 +118,7 @@ export function createContextInsights(anchor: HTMLElement, getData: () => Contex
 
   function show(): void {
     open = true
+    closeOthers?.()
     popover.classList.remove('is-hidden')
     anchor.setAttribute('aria-expanded', 'true')
     position()

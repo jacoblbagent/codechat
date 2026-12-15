@@ -6,6 +6,7 @@ import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker'
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
 import { LANG_BY_EXT, LANG_LABEL, MONACO_THEME, DARK_RULES, LIGHT_RULES } from './constants'
 import type { ThemeName } from './types'
+import { pathTokenAt, pathTokenRangeAt, resolvePathToken } from '../lib/path-click'
 export { MONACO_THEME } from './constants'
 export type { ThemeName } from './types'
 
@@ -211,7 +212,7 @@ export function editorOptions(
   }
 }
 
-export function uriFor(path: string): monaco.Uri {
+function uriFor(path: string): monaco.Uri {
   const clean = path.replace(/^\/+/, '')
   return monaco.Uri.parse(`inmemory://codechat/${clean}`)
 }
@@ -352,4 +353,122 @@ export function createModelFor(
   model = monaco.editor.createModel(content, languageFor(path), uriFor(path))
   models.set(path, model)
   return model
+}
+
+/* ── Ctrl/Cmd+click on relative paths ─────────────────────────
+   Holding Ctrl/Cmd and clicking a path-like string in the editor jumps to
+   that file. The token under the cursor is matched and resolved by
+   ../lib/path-click; unresolvable tokens are ignored silently. While
+   hovering with Ctrl/Cmd held, a resolvable token is underlined in the
+   editor and the cursor turns to a pointer. */
+
+export interface PathClickDeps {
+  editor: monaco.editor.IStandaloneCodeEditor
+  workspace: { roots: { name: string }[]; get(path: string): unknown }
+  openFile: (path: string) => void
+  getActivePath: () => string | null
+}
+
+const CTRL_CODES = new Set(['ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight'])
+
+export function installPathClick(deps: PathClickDeps): () => void {
+  const editor = deps.editor
+  const node = editor.getContainerDomNode()
+  if (!node) return () => {}
+  const deco = editor.createDecorationsCollection([])
+
+  let hoverPos: { lineNumber: number; column: number } | null = null
+  let ctrlHeld = false
+
+  function hide(): void {
+    deco.clear()
+    node.classList.remove('path-hover-active')
+  }
+
+  function refreshHover(): void {
+    deco.clear()
+    node.classList.remove('path-hover-active')
+    if (!ctrlHeld || !hoverPos) return
+    const model = editor.getModel()
+    if (!model) return
+    const lineNumber = Math.min(hoverPos.lineNumber, model.getLineCount())
+    const line = model.getLineContent(lineNumber)
+    const range = pathTokenRangeAt(line, hoverPos.column - 1)
+    if (!range) return
+    const resolved = resolvePathToken(range.token, deps.getActivePath(), deps.workspace)
+    if (!resolved) return
+    deco.set([{
+      range: new monaco.Range(lineNumber, range.start + 1, lineNumber, range.end + 1),
+      options: { inlineClassName: 'path-hover-mark' },
+    }])
+    node.classList.add('path-hover-active')
+  }
+
+  const onMouseMove = (event: MouseEvent): void => {
+    const target = editor.getTargetAtClientPoint(event.clientX, event.clientY)
+    const position = target && 'position' in target ? (target as { position: { lineNumber: number; column: number } | null }).position : null
+    if (!position) {
+      hoverPos = null
+      ctrlHeld = event.ctrlKey || event.metaKey
+      hide()
+      return
+    }
+    hoverPos = { lineNumber: position.lineNumber, column: position.column }
+    ctrlHeld = event.ctrlKey || event.metaKey
+    refreshHover()
+  }
+
+  const onMouseLeave = (): void => {
+    hoverPos = null
+    hide()
+  }
+
+  const pressedModifiers = new Set<string>()
+  const onKey = (event: KeyboardEvent, down: boolean): void => {
+    if (!CTRL_CODES.has(event.code)) return
+    if (down) pressedModifiers.add(event.code)
+    else pressedModifiers.delete(event.code)
+    ctrlHeld = pressedModifiers.size > 0
+    refreshHover()
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => onKey(event, true)
+  const onKeyUp = (event: KeyboardEvent): void => onKey(event, false)
+
+  const clearOnModelChange = (): void => {
+    hoverPos = null
+    hide()
+  }
+
+  const handleClick = (event: MouseEvent): void => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
+    const target = editor.getTargetAtClientPoint(event.clientX, event.clientY)
+    if (!target || target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT) return
+    const position = (target as { position: { lineNumber: number; column: number } | null }).position
+    if (!position) return
+    const model = editor.getModel()
+    if (!model) return
+    const token = pathTokenAt(model.getLineContent(position.lineNumber), position.column - 1)
+    if (!token) return
+    const resolved = resolvePathToken(token, deps.getActivePath(), deps.workspace)
+    if (!resolved) return
+    event.preventDefault()
+    deps.openFile(resolved)
+  }
+  node.addEventListener('click', handleClick)
+  node.addEventListener('mousemove', onMouseMove)
+  node.addEventListener('mouseleave', onMouseLeave)
+  window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('keyup', onKeyUp, true)
+  editor.onDidChangeModel(clearOnModelChange)
+
+  return () => {
+    node.removeEventListener('click', handleClick)
+    node.removeEventListener('mousemove', onMouseMove)
+    node.removeEventListener('mouseleave', onMouseLeave)
+    window.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('keyup', onKeyUp, true)
+    deco.clear()
+    node.classList.remove('path-hover-active')
+  }
 }

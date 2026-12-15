@@ -1,6 +1,9 @@
 
-import { FONT_STACK } from './constants'
-import type { SettingDef, SettingGroup } from './types'
+import { DEFAULT_MODEL } from '../ollama/ollama'
+import { FONT_STACK, REASONING_LEVELS, SETTINGS_KEY, UI_KEY } from './constants'
+import type { monaco } from '../monaco'
+import type { UiState } from '../layout'
+import type { SettingDef, SettingGroup, Settings } from './types'
 export { FONT_STACK }
 
 const makeSetting = (
@@ -369,7 +372,7 @@ export function settingById(settingId: string): SettingDef | undefined {
   return BY_ID.get(settingId)
 }
 
-export const CORE_SETTINGS = ALL_SETTINGS.filter((setting) => !setting.id.startsWith('codechat.') && !setting.ui)
+const CORE_SETTINGS = ALL_SETTINGS.filter((setting) => !setting.id.startsWith('codechat.') && !setting.ui)
 
 export function defaultCore(): Record<string, unknown> {
   const output: Record<string, unknown> = {}
@@ -393,7 +396,6 @@ export function buildMonacoOptions(getValue: (setting: SettingDef) => unknown): 
   return output
 }
 
-export const MONACO_SETTING_IDS = ALL_SETTINGS.filter((setting) => setting.monaco).map((setting) => setting.id)
 
 /* ══════════════════════════════════════════════════════════════
    State — persistence and accessor layer
@@ -404,11 +406,6 @@ export const MONACO_SETTING_IDS = ALL_SETTINGS.filter((setting) => setting.monac
    here goes through the same functions the page uses, so the two never
    disagree about a value.
    ══════════════════════════════════════════════════════════════ */
-
-import { DEFAULT_MODEL } from '../ollama/ollama'
-import { SETTINGS_KEY, UI_KEY, REASONING_LEVELS } from '../constants'
-import type { monaco } from '../monaco/monaco'
-import type { Settings, UiState } from '../types'
 
 export interface SettingsStateDeps {
   getEditor(): { updateOptions(options: monaco.editor.IEditorOptions): void; layout(): void }

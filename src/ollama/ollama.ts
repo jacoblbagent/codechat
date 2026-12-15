@@ -3,7 +3,7 @@ import { OLLAMA_BASE, DEFAULT_MODEL } from './constants'
 import type { ApiErrorShape, ChatMessage, StreamOptions, StreamResult, TokenUsage, ToolCall } from './types'
 export { OLLAMA_BASE, DEFAULT_MODEL }
 
-export function apiError(status: number, detail: string): ApiErrorShape {
+function apiError(status: number, detail: string): ApiErrorShape {
   const err = new Error(`Ollama ${status}: ${detail}`) as ApiErrorShape
   err.name = 'ApiError'
   err.status = status

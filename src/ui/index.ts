@@ -1,5 +1,4 @@
-import type { ToastAction } from '../types'
-import type { ToastKind } from './types'
+import type { ToastAction, ToastKind } from './types'
 import { DEFAULT_TOAST_DURATION_MS, TOAST_FADE_MS } from './constants'
 
 let toastsEl: HTMLElement | null = null
@@ -8,7 +7,7 @@ export function initToasts(el: HTMLElement): void {
   toastsEl = el
 }
 
-export function dismissToast(el: HTMLElement): void {
+function dismissToast(el: HTMLElement): void {
   if (el.dataset.closing) return
   el.dataset.closing = '1'
   el.style.opacity = '0'
@@ -182,3 +181,6 @@ export function showConfirm(title: string, pathText: string, note: string, confi
     overlay.querySelector<HTMLButtonElement>('[data-answer="no"]')?.focus()
   })
 }
+
+export * from './constants'
+export * from './types'

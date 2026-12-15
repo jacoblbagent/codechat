@@ -1,3 +1,12 @@
+import type { ThemeName } from '../monaco'
+
+export const THEME_TOGGLE_CHORD = 'Ctrl+Alt+T'
+
+export const THEME_TITLE: Record<ThemeName, string> = {
+  dark: `Switch to light theme (${THEME_TOGGLE_CHORD})`,
+  light: `Switch to dark theme (${THEME_TOGGLE_CHORD})`,
+}
+
 
 export const SIDEBAR_MIN_W = 160
 export const SIDEBAR_MAX_W = 500

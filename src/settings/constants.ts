@@ -1,3 +1,10 @@
+import type { ReasoningEffort } from '../ollama'
+
+export const SETTINGS_KEY = 'codechat.settings.v1'
+export const UI_KEY = 'codechat.ui.v1'
+
+export const REASONING_LEVELS: ReasoningEffort[] = ['off', 'low', 'medium', 'high']
+
 
 export const FONT_STACK =
   "'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace"

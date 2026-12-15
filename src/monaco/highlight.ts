@@ -1,11 +1,10 @@
 import * as monaco from 'monaco-editor'
-import { MONARCH, LANG_ALIASES, ESC } from './constants'
+import { MONARCH, LANG_ALIASES } from './constants'
+import { escapeHtml } from '../lib/escape'
 
 for (const [langId, grammar] of Object.entries(MONARCH)) {
   monaco.languages.setMonarchTokensProvider(langId, grammar)
 }
-
-const escapeHtml = (source: string): string => source.replace(/[&<>"']/g, (code) => ESC[code])
 
 function resolveLang(lang: string): string | null {
   const rawLower = lang.trim().toLowerCase()

@@ -52,5 +52,3 @@ export const TURNS_KEPT = 60
 
 export const STICK_TOLERANCE_PX = 60
 export const INPUT_PLACEHOLDER = 'Ask about your code…'
-
-export const PATH_KEYS = new Set(['path', 'file', 'file_path', 'filepath'])

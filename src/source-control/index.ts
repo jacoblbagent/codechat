@@ -3,7 +3,7 @@ import type { Commit, CommitFile, DiffStat, Stored } from './types'
 
 export type { Commit, CommitFile, DiffStat, RootState, Stored } from './types'
 
-export function revisionId(message: string, timestamp: number, files: CommitFile[]): string {
+function revisionId(message: string, timestamp: number, files: CommitFile[]): string {
   let hash = 0x811c9dc5
   const feed = (text: string): void => {
     for (let index = 0; index < text.length; index++) {
@@ -208,3 +208,5 @@ export function diffStat(before: string, after: string): DiffStat {
   const common = lcsLength(beforeLines, afterLines)
   return { added: afterLines.length - common, removed: beforeLines.length - common }
 }
+
+export * from './constants'
