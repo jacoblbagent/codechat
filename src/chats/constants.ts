@@ -41,6 +41,11 @@ export const MAX_IMAGE_EDGE = 1280
 export const MAX_TOOL_ROUNDS = 30
 export const REPEAT_LIMIT = 2
 
+// Per-tool-type cap (calls per turn) — small local models loop on near-identical
+// queries, which the identical-args guard can't catch. search_files is the loop
+// source; read_file/edit_file etc. stay uncapped.
+export const TOOL_CALL_LIMITS: Record<string, number> = { search_files: 3 }
+
 export const SESSIONS_KEY = 'codechat.sessions.v1'
 export const SESSION_LIMIT = 20
 export const TURNS_KEPT = 60

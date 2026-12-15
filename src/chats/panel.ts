@@ -31,6 +31,7 @@ import {
   COMMANDS,
   MAX_TOOL_ROUNDS,
   REPEAT_LIMIT,
+  TOOL_CALL_LIMITS,
   SESSION_LIMIT,
   STICK_TOLERANCE_PX,
   INPUT_PLACEHOLDER,
@@ -899,7 +900,10 @@ export function createChatPanel(deps: ChatDeps) {
     let toolRounds = 0
     let turnUsage: TokenUsage = {}
     const callCounts = new Map<string, number>()
+    const toolCallCounts = new Map<string, number>()
     let loopGuardToastShown = false
+    let searchLimitToastShown = false
+    let forceAnswerReason: string | null = null
     let invalidArgsRetries = 0
 
     const currentTextSegment = (): { type: 'text'; text: string } => {
@@ -956,15 +960,20 @@ export function createChatPanel(deps: ChatDeps) {
       return response.toolCalls
     }
 
+    const forceAnswer = async (): Promise<void> => {
+      tools = undefined
+      try {
+        await streamRound()
+      } catch {
+        // The turn still ends cleanly with the tool results already collected.
+      }
+    }
+
     try {
       for (;;) {
         if (toolRounds >= MAX_TOOL_ROUNDS) {
-          tools = undefined
           deps.toast('Tool round limit reached — forcing an answer', 'err')
-          try {
-            await streamRound()
-          } catch {
-          }
+          await forceAnswer()
           break
         }
         let toolCalls: ToolCall[]
@@ -1006,9 +1015,34 @@ export function createChatPanel(deps: ChatDeps) {
           toolCallsSegment.calls.push(callRecord)
           renderTurn(assistant)
           scrollIfNearBottom(session)
+          if (forceAnswerReason) {
+            const skipMessage = `error: ${forceAnswerReason} limit reached — this call was not run. Answer with the results you already have.`
+            callRecord.running = false
+            callRecord.ok = false
+            callRecord.output = skipMessage
+            renderTurn(assistant)
+            messages.push({ role: 'tool', tool_call_id: call.id, content: skipMessage })
+            continue
+          }
           const callKey = stableArgsKey(call.name, call.arguments)
           const seen = (callCounts.get(callKey) ?? 0) + 1
           callCounts.set(callKey, seen)
+          toolCallCounts.set(call.name, (toolCallCounts.get(call.name) ?? 0) + 1)
+          const toolLimit = TOOL_CALL_LIMITS[call.name]
+          if (toolLimit !== undefined && (toolCallCounts.get(call.name) ?? 0) > toolLimit) {
+            const limitMessage = `error: ${call.name} already called ${toolLimit} times this turn. The limit has been reached — answer with the results you already have.`
+            callRecord.running = false
+            callRecord.ok = false
+            callRecord.output = limitMessage
+            forceAnswerReason = call.name
+            if (!searchLimitToastShown) {
+              searchLimitToastShown = true
+              deps.toast(`${call.name} limit reached — forcing an answer`, 'err')
+            }
+            renderTurn(assistant)
+            messages.push({ role: 'tool', tool_call_id: call.id, content: limitMessage })
+            continue
+          }
           if (seen > REPEAT_LIMIT) {
             const loopGuardMessage =
               'error: identical call already made with the same result. Do not repeat it — answer with what you have or try a different approach.'
@@ -1029,6 +1063,10 @@ export function createChatPanel(deps: ChatDeps) {
           callRecord.output = toolResult.output
           renderTurn(assistant)
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult.output })
+        }
+        if (forceAnswerReason) {
+          if (!session.controller.signal.aborted) await forceAnswer()
+          break
         }
       }
       assistant.segments = assistant.segments!.filter((segment) => (segment.type === 'toolCalls' ? segment.calls.length > 0 : true))
