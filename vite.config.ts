@@ -47,6 +47,10 @@ export default defineConfig({
     port: 5176,
     strictPort: false,
     host: 'localhost', // loopback only (box is rootless; avoid binding all interfaces)
+    // Don't auto-reload or auto-restart mid-session: a config change or source
+    // edit otherwise triggers a full dev-server restart / HMR page reload that
+    // drops the user's screen. The app offers a manual reload button instead.
+    hmr: false,
     proxy: ollamaProxy,
     allowedHosts: [
       'jlb-hermes.tail1caa84.ts.net', // tailnet hostname for tailscale serve :5176

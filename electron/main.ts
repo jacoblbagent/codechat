@@ -226,7 +226,7 @@ async function captureWindows(): Promise<WindowSnapshot[]> {
   return out
 }
 
-function createWindow(restore?: WindowSnapshot): BrowserWindow {
+function createWindow(restore?: WindowSnapshot, fresh = false): BrowserWindow {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -264,7 +264,8 @@ function createWindow(restore?: WindowSnapshot): BrowserWindow {
   })
 
   if (restore) (win as any)._restoreState = restore
-  void win.loadURL(`http://127.0.0.1:${port}${BASE}`)
+  const url = `http://127.0.0.1:${port}${BASE}${fresh ? '?fresh=1' : ''}`
+  void win.loadURL(url)
   return win
 }
 
@@ -275,8 +276,8 @@ async function main(): Promise<void> {
   // so a second-instance event means "launch a new window" — GNOME's right-click
   // "New Window" item, the desktop-file action, or any other re-launch.
   app.on('second-instance', () => {
-    if (app.isReady()) createWindow()
-    else app.whenReady().then(() => createWindow())
+    if (app.isReady()) createWindow(undefined, true)
+    else app.whenReady().then(() => createWindow(undefined, true))
   })
 
   const server = createAppServer()
@@ -366,7 +367,7 @@ ipcMain.on('shell:toggle-maximize', (event) => {
 })
 ipcMain.on('shell:close', (event) => { BrowserWindow.fromWebContents(event.sender)?.close() })
 
-ipcMain.on('shell:new-window', () => { if (app.isReady()) createWindow() })
+ipcMain.on('shell:new-window', () => { if (app.isReady()) createWindow(undefined, true) })
 
 app.on('window-all-closed', () => { app.quit() })
 }
