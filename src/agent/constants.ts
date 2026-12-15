@@ -1,6 +1,9 @@
 export const MAX_TOOL_OUTPUT = 24000
 export const LIST_FILES_CAP = 300
 export const SEARCH_LIMIT = 50
+export const SEARCH_SCAN_CAP = 5000 // hits collected before scope filtering / counting
+export const READ_BUDGET = MAX_TOOL_OUTPUT - 400 // read_file page size; leaves room for the footer
+export const SCOPED_LAZY_LOAD_CAP = 200 // lazy files search_files will load for a scoped search
 
 const PATH_DESCRIPTION =
   'Workspace-relative path exactly as shown by list_files, including the workspace root folder (for example "my-project/src/app.ts").'
@@ -61,7 +64,7 @@ export const AGENT_TOOL_DEFS = [
     function: {
       name: 'read_file',
       description:
-        'Read a text file from the workspace. Always read a file before editing it. Optionally read a 1-based inclusive line range.',
+        'Read a text file from the workspace. Always read a file before editing it. Large files come back one page at a time with a footer naming the start_line to continue from; pass start_line/end_line (1-based, inclusive) to read just the part you need.',
       parameters: {
         type: 'object',
         properties: {
@@ -130,7 +133,7 @@ export const AGENT_TOOL_DEFS = [
     function: {
       name: 'search_files',
       description:
-        'Search file contents and return path:line: text rows. Supports literal or regex search, case sensitivity, whole-word matching and an optional directory scope.',
+        'Search file contents (not file names or line numbers) and return path:line: text rows. Literal by default; regex, case sensitivity, whole-word matching and a file/directory scope are optional. Use find_files to match file names. Repeating a search with near-identical text is blocked.',
       parameters: {
         type: 'object',
         properties: {

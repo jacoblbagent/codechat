@@ -31,49 +31,20 @@ import {
   SYSTEM_PROMPT,
   AGENT_SYSTEM_PROMPT,
   COMMANDS,
-  MAX_TOOL_ROUNDS,
-  REPEAT_LIMIT,
-  TOOL_CALL_LIMITS,
   SESSION_LIMIT,
   STICK_TOLERANCE_PX,
   INPUT_PLACEHOLDER,
 } from './constants'
 
 import { dataUrlToBase64, createImageStager, sanitizeAttachments } from './helpers'
-import { stableArgsKey, turnText, turnHasTools, sanitizeSegments, thinkLabel, titleFrom, escapeText, normRef, langFromPath, toolArgsSummary } from './helpers'
+import { createToolGuard } from './tool-guard'
+import { turnText, turnHasTools, sanitizeSegments, thinkLabel, titleFrom, escapeText, normRef, langFromPath, toolArgsSummary } from './helpers'
 import { storedOf, readLocalState } from './persistence'
 import { createMentionPicker, mentionedPaths } from './helpers'
 import { createTabStrip } from './tabs'
 import { createSessionPersistence } from './persistence'
 import { diffStat } from '../source-control'
 import { fileIcon } from '../monaco'
-
-function buildLimitSummary(assistant: Turn, limitName: string): string {
-  const lines: string[] = []
-  for (const segment of assistant.segments ?? []) {
-    if (segment.type !== 'toolCalls') continue
-    for (const call of segment.calls) {
-      if (!call.ok || !call.output?.trim()) continue
-      const output = call.output.trim()
-      if (call.name === 'search_files') {
-        for (const line of output.split('\n')) {
-          const match = /^(.+?):(\d+):(.*)$/.exec(line.trim())
-          if (!match) continue
-          lines.push(`- ${match[1]}:${match[2]} — ${match[3].trim().slice(0, 120)}`)
-          if (lines.length >= 20) break
-        }
-      } else {
-        const first = output.split('\n').slice(0, 4).join(' | ')
-        lines.push(`- ${call.name}: ${first.slice(0, 160)}`)
-        if (lines.length >= 20) break
-      }
-      if (lines.length >= 20) break
-    }
-    if (lines.length >= 20) break
-  }
-  const body = lines.length ? lines.join('\n') : '- (no results were collected before the limit was hit)'
-  return `${limitName} limit reached — here is what was found so far:\n\n${body}`
-}
 
 export function createChatPanel(deps: ChatDeps) {
   let sessions: ChatSession[] = []
@@ -1132,13 +1103,9 @@ export function createChatPanel(deps: ChatDeps) {
 
     session.controller = new AbortController()
     let tools: typeof AGENT_TOOL_DEFS[number][] | undefined = agent ? [...AGENT_TOOL_DEFS] : undefined
-    let toolRounds = 0
     let turnUsage: TokenUsage = {}
-    const callCounts = new Map<string, number>()
-    const toolCallCounts = new Map<string, number>()
-    let loopGuardToastShown = false
-    let searchLimitToastShown = false
-    let forceAnswerReason: string | null = null
+    const guard = createToolGuard()
+    let repeatToastShown = false
     let invalidArgsRetries = 0
 
     const currentTextSegment = (): { type: 'text'; text: string } => {
@@ -1195,22 +1162,30 @@ export function createChatPanel(deps: ChatDeps) {
       return response.toolCalls
     }
 
-    const forceAnswer = async (): Promise<void> => {
+    // Ends tool use: one last round with tools removed and an explicit
+    // instruction, so the model writes its answer instead of a stray call.
+    const forceAnswer = async (reason: string): Promise<void> => {
+      deps.toast(`Tool use stopped: ${reason} — asking for an answer`, 'err')
       tools = undefined
+      messages.push({
+        role: 'user',
+        content: `Tool use has ended for this turn (${reason}). Do not call any tools. Using only the tool results above, write your final answer now: what you found, what you changed (with file paths), and anything left undone.`,
+      })
+      const before = turnText(assistant).length
       try {
         await streamRound()
-      } catch {
-        // The turn still ends cleanly with the tool results already collected.
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err
+        // Any other failure: the turn still ends with the results collected.
+      }
+      if (turnText(assistant).length === before) {
+        currentTextSegment().text += `(Stopped calling tools: ${reason}. The model gave no final answer.)`
+        renderTurn(assistant)
       }
     }
 
     try {
       for (;;) {
-        if (toolRounds >= MAX_TOOL_ROUNDS) {
-          deps.toast('Tool round limit reached — forcing an answer', 'err')
-          await forceAnswer()
-          break
-        }
         let toolCalls: ToolCall[]
         try {
           toolCalls = await streamRound()
@@ -1235,13 +1210,14 @@ export function createChatPanel(deps: ChatDeps) {
           }
           throw err
         }
-        if (!toolCalls.length) {
+        invalidArgsRetries = 0 // the retry budget is per round, not per turn
+        if (!toolCalls.length || !tools) {
           break
         }
-        toolRounds += 1
         const toolCallsSegment: Extract<AssistantSegment, { type: 'toolCalls' }> = { type: 'toolCalls', calls: [] }
         assistant.segments!.push(toolCallsSegment)
         renderTurn(assistant)
+        let lastToolMessage: ChatMessage | null = null
         for (const call of toolCalls) {
           if (session.controller.signal.aborted) {
             break
@@ -1250,61 +1226,34 @@ export function createChatPanel(deps: ChatDeps) {
           toolCallsSegment.calls.push(callRecord)
           renderTurn(assistant)
           scrollIfNearBottom(session)
-          if (forceAnswerReason) {
-            const skipMessage = `error: ${forceAnswerReason} limit reached — this call was not run. Answer with the results you already have.`
-            callRecord.running = false
+          const blocked = guard.before(call.name, call.arguments) // repeat / budget / already stopped
+          let output: string
+          if (blocked !== null) {
             callRecord.ok = false
-            callRecord.output = skipMessage
-            renderTurn(assistant)
-            messages.push({ role: 'tool', tool_call_id: call.id, content: skipMessage })
-            continue
-          }
-          const callKey = stableArgsKey(call.name, call.arguments)
-          const seen = (callCounts.get(callKey) ?? 0) + 1
-          callCounts.set(callKey, seen)
-          toolCallCounts.set(call.name, (toolCallCounts.get(call.name) ?? 0) + 1)
-          const toolLimit = TOOL_CALL_LIMITS[call.name]
-          if (toolLimit !== undefined && (toolCallCounts.get(call.name) ?? 0) > toolLimit) {
-            const limitMessage = `error: ${call.name} already called ${toolLimit} times this turn. The limit has been reached — answer with the results you already have.`
-            callRecord.running = false
-            callRecord.ok = false
-            callRecord.output = limitMessage
-            forceAnswerReason = call.name
-            if (!searchLimitToastShown) {
-              searchLimitToastShown = true
-              deps.toast(`${call.name} limit reached — summarizing findings`, 'err')
+            output = blocked
+            if (!guard.stopReason && !repeatToastShown) {
+              repeatToastShown = true
+              deps.toast('Repeated tool call blocked', 'err')
             }
-            renderTurn(assistant)
-            messages.push({ role: 'tool', tool_call_id: call.id, content: limitMessage })
-            continue
+          } else {
+            const toolResult = await deps.runAgentTool(call.name, call.arguments)
+            callRecord.ok = toolResult.ok
+            output = toolResult.output + guard.after(call.name, toolResult.ok, toolResult.output)
           }
-          if (seen > REPEAT_LIMIT) {
-            const loopGuardMessage =
-              'error: identical call already made with the same result. Do not repeat it — answer with what you have or try a different approach.'
-            callRecord.running = false
-            callRecord.ok = false
-            callRecord.output = loopGuardMessage
-            if (!loopGuardToastShown) {
-              loopGuardToastShown = true
-              deps.toast('Tool loop detected — short-circuiting repeats', 'err')
-            }
-            renderTurn(assistant)
-            messages.push({ role: 'tool', tool_call_id: call.id, content: loopGuardMessage })
-            continue
-          }
-          const toolResult = await deps.runAgentTool(call.name, call.arguments)
           callRecord.running = false
-          callRecord.ok = toolResult.ok
-          callRecord.output = toolResult.output
+          callRecord.output = output
           renderTurn(assistant)
-          messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult.output })
+          lastToolMessage = { role: 'tool', tool_call_id: call.id, content: output }
+          messages.push(lastToolMessage)
         }
-        if (forceAnswerReason) {
-          if (!session.controller.signal.aborted) {
-            assistant.segments!.push({ type: 'text', text: buildLimitSummary(assistant, forceAnswerReason) })
-            renderTurn(assistant)
-          }
+        session.controller.signal.throwIfAborted() // stop mid-batch → the AbortError path below
+        const outcome = guard.endRound()
+        if (outcome.stop) {
+          await forceAnswer(outcome.stop)
           break
+        }
+        if (outcome.note && lastToolMessage) {
+          lastToolMessage.content = `${lastToolMessage.content}\n\n${outcome.note}` // steer without a fake turn
         }
       }
       assistant.segments = assistant.segments!.filter((segment) => (segment.type === 'toolCalls' ? segment.calls.length > 0 : true))
@@ -1317,7 +1266,7 @@ export function createChatPanel(deps: ChatDeps) {
         assistant.segments!.push({ type: 'text', text: '(The model returned an empty response.)' })
       }
       assistant.usage = turnUsage
-      assistant.toolRounds = toolRounds
+      assistant.toolRounds = guard.rounds
       finalize(session, assistant)
       setStatus(session, 'ready')
     } catch (err) {

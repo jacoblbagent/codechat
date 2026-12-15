@@ -197,3 +197,10 @@ export interface TabStripDeps {
   togglePin(id: string): void
   reorder(ordered: ChatSession[]): void
 }
+
+/** Result of `ToolGuard.endRound()`: a note to append to the round's last tool
+ *  message, and/or the reason tool use must end for this turn. */
+export interface ToolRoundOutcome {
+  note?: string
+  stop?: string
+}

@@ -23,7 +23,10 @@ export const AGENT_SYSTEM_PROMPT = [
   '- Delete only when the user asked for it. delete_directory needs recursive: true for a non-empty folder; this cannot be undone.',
   '- Make the change, then reply with a short summary of what you did and which files you touched.',
   '- When you are done, stop calling tools and write the summary.',
+  '- search_files matches file contents only; use find_files for file names. Scope searches with path once you know where to look.',
+  '- Large files are returned in pages; use read_file with start_line/end_line to read the region a search hit points at.',
   '- If a tool returns an error, read it and adjust — do not repeat the identical call.',
+  '- Repeated or unproductive calls are blocked, and tool use ends after several rounds without progress. When results stop helping, answer with what you have.',
   '- Do not invent files, APIs, or line numbers you have not seen.',
 ].join('\n')
 
@@ -38,13 +41,34 @@ export const COMMANDS: Record<string, string> = {
 export const MAX_PENDING_IMAGES = 4
 export const MAX_IMAGE_EDGE = 1280
 
-export const MAX_TOOL_ROUNDS = 30
-export const REPEAT_LIMIT = 2
+// Tool-loop guard (see tool-guard.ts). Hard cap on model round-trips per turn,
+// with a heads-up note injected when ROUND_WARN rounds are left.
+export const MAX_TOOL_ROUNDS = 40
+export const ROUND_WARN = 5
 
-// Per-tool-type cap (calls per turn) — small local models loop on near-identical
-// queries, which the identical-args guard can't catch. search_files is the loop
-// source; read_file/edit_file etc. stay uncapped.
-export const TOOL_CALL_LIMITS: Record<string, number> = { search_files: 3 }
+// A round is a stall when nothing in it succeeded with new output (all calls
+// failed, were blocked as repeats, returned "no matches", or repeated an
+// earlier result). Warn after STALL_WARN stalled rounds in a row; end tool use
+// after STALL_LIMIT.
+export const STALL_WARN = 3
+export const STALL_LIMIT = 5
+
+// Discovery calls allowed per tool since the last successful change. Small
+// local models loop on near-identical queries; a successful edit/write resets
+// the budget, so long multi-step tasks are not cut off.
+export const TOOL_CALL_LIMITS: Record<string, number> = {
+  search_files: 10,
+  find_files: 8,
+  list_files: 6,
+  list_directory: 10,
+}
+
+// Tools that change the workspace. A success advances the guard's epoch,
+// which re-allows reads/searches whose results may now differ.
+export const MUTATING_TOOLS = new Set([
+  'edit_file', 'write_file', 'append_file', 'create_directory', 'delete_file',
+  'delete_directory', 'move_path', 'copy_path', 'rename_file',
+])
 
 export const SESSIONS_KEY = 'codechat.sessions.v1'
 export const SESSION_LIMIT = 20
