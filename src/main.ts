@@ -251,7 +251,21 @@ initSearch({
 })
 initQuickOpen({
   workspace,
-  openFile: (path) => openFile(path),
+  openFile: (path, line) => {
+    openFile(path)
+    if (line) {
+      setTimeout(() => {
+        const maxLine = editor.getModel()?.getLineCount() ?? line
+        const target = Math.max(1, Math.min(line, maxLine))
+        editor.revealLineInCenter(target)
+        editor.setSelection({
+          startLineNumber: target, startColumn: 1,
+          endLineNumber: target, endColumn: 1,
+        })
+        editor.focus()
+      }, 40)
+    }
+  },
 })
 initFiles({
   elements,

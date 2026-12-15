@@ -4,7 +4,7 @@ import type { QuickItem } from './types'
 
 export interface QuickOpenDeps {
   workspace: { paths(): string[] }
-  openFile: (path: string) => void
+  openFile: (path: string, line?: number) => void
 }
 
 let deps: QuickOpenDeps | null = null
@@ -23,6 +23,15 @@ let quickSel = 0
 let quickFiltered: QuickItem[] = []
 let quickShowHidden = false
 let overlayDownOnOverlay = false
+let quickLine: number | null = null
+
+// Splits a trailing `:<line>` (e.g. `src/chats/types.ts:68`) off the query so the
+// path part can be fuzzy-scored on its own; the line rides along to openFile.
+function parseLineSuffix(query: string): { pathQuery: string; line: number | null } {
+  const match = /^(.*):(\d+)$/.exec(query.trim())
+  if (!match || !match[1]) return { pathQuery: query, line: null }
+  return { pathQuery: match[1], line: parseInt(match[2], 10) }
+}
 
 function isHiddenPath(path: string): boolean {
   return path.split('/').some((seg) => seg.startsWith('.'))
@@ -70,15 +79,17 @@ function renderQuickList(): void {
     rowEl.innerHTML = `${fileIcon(item.label)}<span>${escapeHtml(item.label)}</span><span class="p-dir">${escapeHtml(item.dir)}</span>`
     rowEl.addEventListener('click', () => {
       closeQuickOpen()
-      deps!.openFile(item.path)
+      deps!.openFile(item.path, quickLine ?? undefined)
     })
     el.list.appendChild(rowEl)
   })
 }
 
 function filterQuick(query: string): void {
+  const { pathQuery, line } = parseLineSuffix(query)
+  quickLine = line
   const scored = quickItems
-    .map((item) => ({ item, score: fuzzyScore(query, item.path) }))
+    .map((item) => ({ item, score: fuzzyScore(pathQuery, item.path) }))
     .filter((scoredItem) => scoredItem.score >= 0)
     .sort((scoredA, scoredB) => scoredB.score - scoredA.score)
     .slice(0, 60)
@@ -129,7 +140,7 @@ export function initQuickOpen(d: QuickOpenDeps): void {
       const item = quickFiltered[quickSel]
       if (item) {
         closeQuickOpen()
-        deps!.openFile(item.path)
+        deps!.openFile(item.path, quickLine ?? undefined)
       }
     }
   })
