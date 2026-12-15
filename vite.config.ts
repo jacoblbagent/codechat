@@ -38,7 +38,9 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    sourcemap: true,
+    // Source maps inline the dev-only host bridge's sources, which the static
+    // gate correctly treats as a leak. Ship executable assets only.
+    sourcemap: false,
     chunkSizeWarningLimit: 5000,
   },
   server: {
