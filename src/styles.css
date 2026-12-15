@@ -949,7 +949,7 @@ kbd {
 body.is-tab-dragging .chat-tab-pin { cursor: grabbing; }
 .chat-tab {
   display: flex; align-items: center; gap: 6px; flex: none;
-  max-width: 170px; padding: 0 5px 0 10px;
+  max-width: 170px; padding: 0 3px 0 6px;
   background: var(--bg-tab-inactive); color: var(--fg-dim);
   border-right: 1px solid var(--border); border-top: 1px solid transparent;
   cursor: pointer; font-size: 12px; white-space: nowrap;
