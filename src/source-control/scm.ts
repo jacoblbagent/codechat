@@ -22,7 +22,7 @@ import type {
   GitState,
   ScmChange,
 } from './types'
-import type { GitFileEntry } from '../host/types'
+import type { GitFileEntry } from '../host/bridge/types'
 import { confirmAction, toast } from '../ui'
 import {
   tabState,
@@ -48,7 +48,7 @@ import {
   gitDiscard,
   gitFileDiff,
   hostRootOf,
-} from '../host/host-fs'
+} from '../host/bridge/host-fs'
 import { setIgnoredPaths } from '../explorer/ignored'
 import {
   OPEN_FILE_ICON,
@@ -56,16 +56,16 @@ import {
   DIFF_REFRESH_DEBOUNCE_MS,
   GIT_STATUS_TITLE,
 } from './constants'
-import type { WsFile } from '../workspace'
+import type { WsFile, WorkspaceRoot } from '../workspace'
 import type { Workspace } from '../tabs/types'
 import type { monaco as monacoType } from '../monaco'
 
 export interface ScmElements {
   scmList: HTMLElement
+  scmBranchRows: HTMLElement | null
   scmEmpty: HTMLElement
   scmMessage: HTMLTextAreaElement | null
   scmCommit: HTMLButtonElement | null
-  scmCommitNote: HTMLElement | null
   scmLegal: HTMLElement | null
   scmEmptyTitle: HTMLElement | null
   scmEmptyHint: HTMLElement | null
@@ -93,6 +93,14 @@ export interface SourceControlDeps {
   syncChatActiveFile: () => void
 }
 
+interface RootGitState {
+  root: WorkspaceRoot
+  repoDir: string
+  gitState: GitState | null
+  history: GitHistoryEntry[]
+  serialized: string
+}
+
 export interface SourceControl {
   renderScm: () => void
   refreshGit: () => Promise<void>
@@ -100,7 +108,7 @@ export interface SourceControl {
   refreshActiveDiffSoon: () => void
   scmChangedFiles: () => WsFile[]
   syncBranchLabel: () => void
-  openGitDiffTab: (repoPath: string, staged: boolean, keepFocus?: boolean, origPath?: string) => Promise<void>
+  openGitDiffTab: (repoPath: string, staged: boolean, keepFocus?: boolean, origPath?: string, rootName?: string) => Promise<void>
   hideDiffView: () => void
   resetForNewFolder: () => void
 }
@@ -110,9 +118,9 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
   const repo = createRepo()
   const expandedCommits = new Set<string>()
-  let gitState: GitState | null = null
-  let gitHistory: GitHistoryEntry[] = []
+  let rootStates = new Map<string, RootGitState>()
   let historyCollapsed = true
+  const sectionCollapsed: Record<string, boolean> = {}
   let gitPhase: GitPhase = 'unknown'
   let gitRefreshing = false
   let gitSerialized = ''
@@ -121,6 +129,63 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
   let diffEditor: monacoType.editor.IStandaloneDiffEditor | null = null
   let diffModels: { original: monacoType.editor.ITextModel; modified: monacoType.editor.ITextModel } | null = null
   let activeDiffArgs: DiffArgs | null = null
+
+  /* ── git roots ────────────────────────────────────────────── */
+
+  function hostPathForRoot(root: WorkspaceRoot): string | null {
+    return root.hostPath ?? hostRootOf(root.handle ?? null) ?? null
+  }
+
+  function gitRootEntries(): { root: WorkspaceRoot; repoDir: string }[] {
+    if (!import.meta.env.DEV) return []
+    const out: { root: WorkspaceRoot; repoDir: string }[] = []
+    for (const root of workspace.roots) {
+      const repoDir = hostPathForRoot(root)
+      if (repoDir) out.push({ root, repoDir })
+    }
+    return out
+  }
+
+  function wsPathFor(root: WorkspaceRoot, gitRoot: string, repoRelPath: string): string | null {
+    const repoPath = hostPathForRoot(root)
+    if (!repoPath) return null
+    const rootClean = gitRoot.replace(/\/+$/, '')
+    if (repoPath !== rootClean && !repoPath.startsWith(rootClean + '/')) return null
+    const prefix = repoPath === rootClean ? '' : repoPath.slice(rootClean.length + 1) + '/'
+    const relativePath = prefix ? (repoRelPath.startsWith(prefix) ? repoRelPath.slice(prefix.length) : null) : repoRelPath
+    if (relativePath === null) return null
+    return root.name ? `${root.name}/${relativePath}` : relativePath
+  }
+
+  function wsPathForEntry(entry: RootGitState, repoRelPath: string): string | null {
+    if (!entry.gitState) return null
+    return wsPathFor(entry.root, entry.gitState.root, repoRelPath)
+  }
+
+  function pickDiffEntry(rootName?: string): RootGitState | undefined {
+    if (rootName) return rootStates.get(rootName)
+    const entries = [...rootStates.values()].filter((e) => e.gitState)
+    return entries.length === 1 ? entries[0] : undefined
+  }
+
+  function countsForState(state: GitState | null): { staged: number; unstaged: number; total: number } {
+    if (!state) return { staged: 0, unstaged: 0, total: 0 }
+    const conflicts = state.staged.filter((e) => e.status === 'U').length
+    const staged = state.staged.length - conflicts
+    const unstaged = state.unstaged.length + conflicts + state.untracked.length
+    return { staged, unstaged, total: staged + unstaged }
+  }
+
+  function totalGitCounts(): { staged: number; unstaged: number; total: number } {
+    let staged = 0
+    let unstaged = 0
+    for (const entry of rootStates.values()) {
+      const c = countsForState(entry.gitState)
+      staged += c.staged
+      unstaged += c.unstaged
+    }
+    return { staged, unstaged, total: staged + unstaged }
+  }
 
   /* ── local (non-git) changes ─────────────────────────────── */
 
@@ -154,19 +219,6 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
   /* ── rows ─────────────────────────────────────────────────── */
 
-  function scmSection(title: string, count: number): HTMLElement {
-    const head = document.createElement('div')
-    head.className = 'scm-section'
-    const label = document.createElement('span')
-    label.className = 'scm-section-title'
-    label.textContent = title
-    const badge = document.createElement('span')
-    badge.className = 'scm-section-count'
-    badge.textContent = String(count)
-    head.append(label, badge)
-    return head
-  }
-
   function scmSectionAction(parent: HTMLElement, label: string, title: string, actionKind: string): void {
     const buttonEl = document.createElement('button')
     buttonEl.type = 'button'
@@ -178,10 +230,69 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     parent.appendChild(buttonEl)
   }
 
+  function scmCollapsibleSection(
+    key: string,
+    title: string,
+    count: number,
+    actionLabel?: string,
+    actionTitle?: string,
+    actionKind?: string,
+  ): { head: HTMLElement; body: HTMLElement } {
+    const collapsed = sectionCollapsed[key]
+    const head = document.createElement('div')
+    head.className = 'scm-section scm-section-head'
+    if (collapsed) head.classList.add('is-collapsed')
+
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'scm-section-toggle'
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    toggle.title = collapsed ? `Show ${title.toLowerCase()}` : `Hide ${title.toLowerCase()}`
+
+    const chev = document.createElement('span')
+    chev.className = 'scm-section-chev' + (collapsed ? '' : ' is-open')
+    chev.setAttribute('aria-hidden', 'true')
+    chev.innerHTML =
+      '<svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3l5 5-5 5"/></svg>'
+
+    const label = document.createElement('span')
+    label.className = 'scm-section-title'
+    label.textContent = title
+
+    const badge = document.createElement('span')
+    badge.className = 'scm-section-count'
+    badge.textContent = String(count)
+
+    toggle.append(chev, label, badge)
+
+    const body = document.createElement('div')
+    body.className = 'scm-section-body'
+    if (collapsed) body.classList.add('is-hidden')
+
+    if (collapsed) toggle.classList.add('is-collapsed')
+
+    toggle.addEventListener('click', () => {
+      sectionCollapsed[key] = !sectionCollapsed[key]
+      const isCollapsed = sectionCollapsed[key]
+      toggle.setAttribute('aria-expanded', String(!isCollapsed))
+      toggle.title = isCollapsed ? `Show ${title.toLowerCase()}` : `Hide ${title.toLowerCase()}`
+      chev.classList.toggle('is-open', !isCollapsed)
+      body.classList.toggle('is-hidden', isCollapsed)
+      toggle.classList.toggle('is-collapsed', isCollapsed)
+      head.classList.toggle('is-collapsed', isCollapsed)
+    })
+
+    head.appendChild(toggle)
+    if (actionKind && actionLabel && actionTitle) {
+      scmSectionAction(head, actionLabel, actionTitle, actionKind)
+    }
+    return { head, body }
+  }
+
   function scmHistorySection(count: number): { head: HTMLElement; body: HTMLElement } {
     const head = document.createElement('button')
     head.type = 'button'
-    head.className = 'scm-section scm-section-toggle'
+    head.className = 'scm-section scm-section-toggle scm-history-head' + (historyCollapsed ? ' is-collapsed' : '')
     head.setAttribute('aria-expanded', String(!historyCollapsed))
     head.title = historyCollapsed ? 'Show commit history' : 'Hide commit history'
 
@@ -193,7 +304,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
     const label = document.createElement('span')
     label.className = 'scm-section-title'
-    label.textContent = 'History'
+    label.textContent = 'Commit History'
     const badge = document.createElement('span')
     badge.className = 'scm-section-count'
     badge.textContent = String(count)
@@ -209,6 +320,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
       head.title = historyCollapsed ? 'Show commit history' : 'Hide commit history'
       chev.classList.toggle('is-open', !historyCollapsed)
       body.classList.toggle('is-hidden', historyCollapsed)
+      head.classList.toggle('is-collapsed', historyCollapsed)
     })
     return { head, body }
   }
@@ -347,78 +459,66 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
      Git — real git status for the open folder, via the host bridge.
      ═══════════════════════════════════════════════════════════ */
 
-  function gitDir(): string | null {
-    if (!import.meta.env.DEV) return null
-    const root = workspace.roots.find((workspaceRoot) => !!workspaceRoot.hostPath) ?? workspace.roots[0]
-    if (root?.hostPath) return root.hostPath
-    return hostRootOf(workspace.rootHandle) || null
-  }
-
-  function gitWsPrefix(): string | null {
-    const repoDir = gitDir()
-    if (!repoDir || !gitState) return null
-    const root = gitState.root.replace(/\/+$/, '')
-    if (repoDir === root) return ''
-    if (repoDir.startsWith(root + '/')) return repoDir.slice(root.length + 1) + '/'
-    return null
-  }
-
-  const repoToWs = (filePath: string): string | null => {
-    const prefix = gitWsPrefix()
-    if (prefix === null) return null
-    const relativePath = prefix ? (filePath.startsWith(prefix) ? filePath.slice(prefix.length) : null) : filePath
-    if (relativePath === null) return null
-    const primaryRootName = workspace.roots[0]?.name
-    if (!primaryRootName) return relativePath
-    return `${primaryRootName}/${relativePath}`
-  }
-
   async function refreshGit(): Promise<void> {
-    const repoDir = gitDir()
-    if (!repoDir) {
+    const roots = gitRootEntries()
+    if (!roots.length) {
       gitPhase = 'local'
-      gitState = null
+      rootStates.clear()
+      setIgnoredPaths(new Set())
       renderScm()
+      renderTree()
       return
     }
     if (gitRefreshing) return
     gitRefreshing = true
     try {
-      const gitStatusState = await gitStatus(repoDir)
-      if (gitStatusState.repo) {
-        const next: GitState = {
-          root: gitStatusState.root ?? '',
-          branch: gitStatusState.branch ?? '',
-          upstream: gitStatusState.upstream ?? '',
-          ahead: gitStatusState.ahead ?? 0,
-          behind: gitStatusState.behind ?? 0,
-          staged: gitStatusState.staged ?? [],
-          unstaged: gitStatusState.unstaged ?? [],
-          untracked: gitStatusState.untracked ?? [],
-        }
-        const serialized = JSON.stringify(next)
-        const changed = serialized !== gitSerialized || gitPhase !== 'ready'
-        gitState = next
-        gitSerialized = serialized
-        gitPhase = 'ready'
+      const next = new Map<string, RootGitState>()
+      for (const { root, repoDir } of roots) {
+        let nextState: GitState | null = null
+        let history: GitHistoryEntry[] = []
         try {
-          gitHistory = (await gitLog(repoDir, 30)).commits
+          const status = await gitStatus(repoDir)
+          if (status.repo && status.root) {
+            nextState = {
+              root: status.root,
+              branch: status.branch ?? '',
+              upstream: status.upstream ?? '',
+              ahead: status.ahead ?? 0,
+              behind: status.behind ?? 0,
+              staged: status.staged ?? [],
+              unstaged: status.unstaged ?? [],
+              untracked: status.untracked ?? [],
+            }
+            try {
+              history = (await gitLog(repoDir, 30)).commits
+            } catch {
+              history = []
+            }
+          }
         } catch {
-          gitHistory = []
+          nextState = null
         }
-        if (changed) renderScm()
-        else syncScmBadge(gitCounts().total)
-        void refreshIgnored()
-      } else {
+        next.set(root.name, { root, repoDir, gitState: nextState, history, serialized: '' })
+      }
+      rootStates = next
+      const withGit = [...next.values()].filter((e) => e.gitState)
+      if (!withGit.length) {
         gitPhase = 'local'
-        gitState = null
         setIgnoredPaths(new Set())
         renderScm()
         renderTree()
+        return
       }
+      const serialized = JSON.stringify([...next.values()].map((e) => [e.gitState, e.history]))
+      const changed = serialized !== gitSerialized || gitPhase !== 'ready'
+      gitSerialized = serialized
+      gitPhase = 'ready'
+      if (changed) renderScm()
+      else syncScmBadge(totalGitCounts().total)
+      void refreshIgnored()
     } catch {
       gitPhase = 'local'
-      gitState = null
+      rootStates.clear()
       setIgnoredPaths(new Set())
       renderScm()
       renderTree()
@@ -429,23 +529,20 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
   }
 
   async function refreshIgnored(): Promise<void> {
-    const repoDir = gitDir()
-    if (!repoDir || !gitState) {
-      setIgnoredPaths(new Set())
-      renderTree()
-      return
-    }
-    try {
-      const { ignored } = await gitIgnored(repoDir)
-      const workspaceRelative = new Set<string>()
-      for (const repoRelativePath of ignored ?? []) {
-        const wsPath = repoToWs(repoRelativePath)
-        if (wsPath) workspaceRelative.add(wsPath)
+    const workspaceRelative = new Set<string>()
+    for (const entry of rootStates.values()) {
+      if (!entry.gitState) continue
+      try {
+        const { ignored } = await gitIgnored(entry.repoDir)
+        for (const repoRelativePath of ignored ?? []) {
+          const wsPath = wsPathFor(entry.root, entry.gitState.root, repoRelativePath)
+          if (wsPath) workspaceRelative.add(wsPath)
+        }
+      } catch {
+        // Bridge unreachable — leave the entry out.
       }
-      setIgnoredPaths(workspaceRelative)
-    } catch {
-      setIgnoredPaths(new Set())
     }
+    setIgnoredPaths(workspaceRelative)
     renderTree()
   }
 
@@ -471,21 +568,13 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     }
   }
 
-  function gitCounts(): { staged: number; unstaged: number; total: number } {
-    if (!gitState) return { staged: 0, unstaged: 0, total: 0 }
-    const conflicts = gitState.staged.filter((e) => e.status === 'U').length
-    const staged = gitState.staged.length - conflicts
-    const unstaged = gitState.unstaged.length + conflicts + gitState.untracked.length
-    return { staged, unstaged, total: staged + unstaged }
-  }
-
   function gitDisplayName(path: string): { base: string; dir: string } {
     const slashIndex = path.lastIndexOf('/')
     return slashIndex >= 0 ? { base: path.slice(slashIndex + 1), dir: path.slice(0, slashIndex + 1) } : { base: path, dir: '' }
   }
 
-  function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree'): HTMLElement {
-    const wsPath = repoToWs(entry.path)
+  function gitRow(entry: GitFileEntry, kind: 'staged' | 'worktree', wsRoot: WorkspaceRoot, gitRoot: string): HTMLElement {
+    const wsPath = wsPathFor(wsRoot, gitRoot, entry.path)
     const display = wsPath ?? entry.path
     const isDir = display.endsWith('/')
     const { base, dir: dirPart } = gitDisplayName(isDir ? display.slice(0, -1) : display)
@@ -496,6 +585,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     rowEl.dataset.gitPath = entry.path
     if (entry.origPath) rowEl.dataset.gitOrig = entry.origPath
     rowEl.dataset.gitKind = kind
+    rowEl.dataset.gitRoot = wsRoot.name
     rowEl.tabIndex = 0
     rowEl.title = entry.origPath ? `${entry.path} (renamed from ${entry.origPath})` : entry.path
 
@@ -572,23 +662,19 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     return rowEl
   }
 
-  function gitBranchRow(gitStatusState: GitState): HTMLElement {
+  function gitBranchRow(gitStatusState: GitState, folderName: string): HTMLElement {
     const rowEl = document.createElement('div')
     rowEl.className = 'scm-branch'
     rowEl.innerHTML =
       '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">' +
       '<circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="8" r="1.8"/>' +
       '<path d="M4.5 5.3v5.4M6.3 8h3.4"/></svg>'
-    const name = document.createElement('span')
-    name.className = 'scm-branch-name'
-    name.textContent = gitStatusState.branch || 'HEAD'
-    name.title = gitStatusState.upstream ? `Upstream: ${gitStatusState.upstream}` : 'No upstream configured'
-    rowEl.appendChild(name)
-    if (gitStatusState.upstream) {
-      const upstreamEl = document.createElement('span')
-      upstreamEl.className = 'scm-upstream'
-      upstreamEl.textContent = gitStatusState.upstream
-      rowEl.appendChild(upstreamEl)
+    if (folderName) {
+      const folderEl = document.createElement('span')
+      folderEl.className = 'scm-folder'
+      folderEl.textContent = folderName
+      folderEl.title = folderName
+      rowEl.appendChild(folderEl)
     }
     if (gitStatusState.ahead || gitStatusState.behind) {
       const aheadBehindEl = document.createElement('span')
@@ -597,6 +683,11 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
       aheadBehindEl.title = `${gitStatusState.ahead} ahead, ${gitStatusState.behind} behind ${gitStatusState.upstream || 'upstream'}`
       rowEl.appendChild(aheadBehindEl)
     }
+    const name = document.createElement('span')
+    name.className = 'scm-branch-name'
+    name.textContent = gitStatusState.branch || 'HEAD'
+    name.title = gitStatusState.upstream || 'No upstream configured'
+    rowEl.appendChild(name)
     const refresh = document.createElement('button')
     refresh.type = 'button'
     refresh.className = 'mini-btn'
@@ -607,6 +698,49 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     refresh.addEventListener('click', () => void refreshGit())
     rowEl.appendChild(refresh)
     return rowEl
+  }
+
+  function renderRootSection(entry: RootGitState): HTMLElement {
+    const state = entry.gitState
+    if (!state) return document.createElement('div')
+    const section = document.createElement('div')
+    section.className = 'scm-root'
+    section.dataset.root = entry.root.name
+
+    const conflicts = state.staged.filter((e) => e.status === 'U')
+    const staged = state.staged.filter((e) => e.status !== 'U')
+    const worktree = [...conflicts.map((e) => ({ ...e, status: '!' })), ...state.unstaged, ...state.untracked]
+      .sort((fileA, fileB) => fileA.path.localeCompare(fileB.path))
+
+    if (staged.length) {
+      const { head, body } = scmCollapsibleSection(`staged-${entry.root.name}`, 'Staged Changes', staged.length, 'Unstage all', 'Unstage everything in this folder', 'git-unstage-all')
+      section.appendChild(head)
+      for (const e of staged) body.appendChild(gitRow(e, 'staged', entry.root, state.root))
+      section.appendChild(body)
+    }
+
+    if (worktree.length) {
+      const { head, body } = scmCollapsibleSection(`changes-${entry.root.name}`, 'Changes', worktree.length, 'Stage all', 'Stage everything in this folder', 'git-stage-all')
+      section.appendChild(head)
+      for (const e of worktree) body.appendChild(gitRow(e, 'worktree', entry.root, state.root))
+      section.appendChild(body)
+    }
+
+    if (!staged.length && !worktree.length) {
+      const line = document.createElement('div')
+      line.className = 'scm-root-clean'
+      line.textContent = 'Working tree clean'
+      section.appendChild(line)
+    }
+
+    if (entry.history.length) {
+      const { head, body } = scmHistorySection(entry.history.length)
+      section.appendChild(head)
+      for (const commit of entry.history) body.appendChild(gitHistoryRow(commit))
+      section.appendChild(body)
+    }
+
+    return section
   }
 
   function gitHistoryRow(commit: GitHistoryEntry): HTMLElement {
@@ -632,86 +766,67 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
   function syncCommitBoxGit(): void {
     const buttonEl = elements.scmCommit
-    const note = elements.scmCommitNote
-    if (!buttonEl || !gitState) return
-    const counts = gitCounts()
+    if (!buttonEl) return
+    const entries = [...rootStates.values()].filter((e) => e.gitState)
+    if (!entries.length) return
+    const counts = totalGitCounts()
     const hasMessage = (elements.scmMessage?.value ?? '').trim().length > 0
     buttonEl.disabled = counts.staged === 0 || !hasMessage
+    const branches = entries.map((e) => e.gitState!.branch || 'HEAD').join(', ')
     buttonEl.title = counts.staged === 0
       ? 'Stage a change first'
       : hasMessage
-        ? `Commit ${counts.staged} staged file${counts.staged === 1 ? '' : 's'} to ${gitState.branch || 'HEAD'}`
+        ? `Commit ${counts.staged} staged file${counts.staged === 1 ? '' : 's'} to ${branches}`
         : 'A commit needs a message'
-    if (note) {
-      note.textContent = counts.staged
-        ? `${counts.staged} of ${counts.total} staged → ${gitState.branch}`
-        : counts.total
-          ? 'Nothing staged'
-          : 'Working tree clean'
-    }
   }
 
   function renderGitScm(): void {
     const list = elements.scmList
     const empty = elements.scmEmpty
-    if (!list || !empty || !gitState) return
-    const gitStatusState = gitState
+    if (!list || !empty) return
+    const entries = [...rootStates.values()].filter((e) => e.gitState)
+    const counts = totalGitCounts()
 
-    const conflicts = gitStatusState.staged.filter((e) => e.status === 'U')
-    const staged = gitStatusState.staged.filter((e) => e.status !== 'U')
-    const worktree = [...conflicts.map((e) => ({ ...e, status: '!' })), ...gitStatusState.unstaged, ...gitStatusState.untracked]
-      .sort((fileA, fileB) => fileA.path.localeCompare(fileB.path))
-    const counts = gitCounts()
-
-    if (elements.scmLegal) {
-      elements.scmLegal.innerHTML = 'Commits run <code>git commit</code> in this repository. Nothing is pushed.'
-    }
+    if (elements.scmLegal) elements.scmLegal.classList.add('is-hidden')
 
     empty.classList.toggle('is-hidden', counts.total > 0)
     if (counts.total === 0) {
-      if (elements.scmEmptyTitle) elements.scmEmptyTitle.textContent = `No changes on ${gitStatusState.branch || 'this branch'}`
+      if (elements.scmEmptyTitle) {
+        elements.scmEmptyTitle.textContent = entries.length > 1
+          ? `No changes across ${entries.length} folders`
+          : `No changes on ${entries[0]?.gitState?.branch || 'this branch'}`
+      }
       if (elements.scmEmptyHint) {
-        elements.scmEmptyHint.textContent = gitStatusState.upstream
-          ? `Working tree clean · ${gitStatusState.ahead} ahead, ${gitStatusState.behind} behind ${gitStatusState.upstream}`
-          : 'Working tree clean'
+        elements.scmEmptyHint.textContent = entries.length > 1
+          ? 'Working tree clean in every open folder'
+          : entries[0]?.gitState?.upstream
+            ? `Working tree clean · ${entries[0].gitState!.ahead} ahead, ${entries[0].gitState!.behind} behind ${entries[0].gitState!.upstream}`
+            : 'Working tree clean'
       }
     }
 
     list.replaceChildren()
-    list.appendChild(gitBranchRow(gitStatusState))
-
-    if (staged.length) {
-      const section = scmSection('Staged Changes', staged.length)
-      scmSectionAction(section, 'Unstage all', 'Unstage every change', 'git-unstage-all')
-      list.appendChild(section)
-      for (const entry of staged) list.appendChild(gitRow(entry, 'staged'))
+    if (elements.scmBranchRows) {
+      elements.scmBranchRows.replaceChildren()
+      for (const entry of entries) {
+        if (entry.gitState) elements.scmBranchRows.appendChild(gitBranchRow(entry.gitState, entry.root.name))
+      }
     }
-
-    if (worktree.length) {
-      const section = scmSection('Changes', worktree.length)
-      scmSectionAction(section, 'Stage all', 'Stage every change', 'git-stage-all')
-      list.appendChild(section)
-      for (const entry of worktree) list.appendChild(gitRow(entry, 'worktree'))
-    }
-
-    if (gitHistory.length) {
-      const { head, body } = scmHistorySection(gitHistory.length)
-      list.appendChild(head)
-      for (const commit of gitHistory) body.appendChild(gitHistoryRow(commit))
-      list.appendChild(body)
-    }
+    for (const entry of entries) list.appendChild(renderRootSection(entry))
 
     syncScmBadge(counts.total)
     syncCommitBoxGit()
   }
 
-  async function reloadFromDisk(repoRelPath: string): Promise<void> {
-    const wsPath = repoToWs(repoRelPath)
-    if (!wsPath || !gitState) return
+  async function reloadFromDisk(rootName: string, repoRelPath: string): Promise<void> {
+    const entry = rootStates.get(rootName)
+    if (!entry?.gitState) return
+    const wsPath = wsPathForEntry(entry, repoRelPath)
+    if (!wsPath) return
     const file = workspace.get(wsPath)
     if (!file) return
     try {
-      const text = await hostReadFile(`${gitState.root.replace(/\/+$/, '')}/${repoRelPath}`)
+      const text = await hostReadFile(`${entry.gitState.root.replace(/\/+$/, '')}/${repoRelPath}`)
       file.content = text
       file.original = text
       const model = models.get(wsPath)
@@ -771,20 +886,21 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     )
   }
 
-  async function openGitDiffTab(repoPath: string, staged: boolean, keepFocus = false, origPath?: string): Promise<void> {
-    activeDiffArgs = { path: repoPath, staged, origPath }
-    const repoDir = gitDir()
-    if (!repoDir) {
+  async function openGitDiffTab(repoPath: string, staged: boolean, keepFocus = false, origPath?: string, rootName?: string): Promise<void> {
+    activeDiffArgs = { path: repoPath, staged, origPath, rootName }
+    const entry = pickDiffEntry(rootName)
+    if (!entry) {
       toast('Git diff is only available in a host-folder workspace', 'err')
       return
     }
+    const repoDir = entry.repoDir
     const diffTabId = `${DIFF_PREFIX}${staged ? 's' : 'u'}:${repoPath}`
     deps.closeSettings()
     deps.closeSettingsJson()
     closeDrawers()
     hideMarkdownPreview()
     hideHtmlPreview()
-    const wsPath = repoToWs(repoPath)
+    const wsPath = wsPathForEntry(entry, repoPath)
     if (!tabState.openTabs.includes(diffTabId)) {
       const srcIdx = wsPath ? tabState.openTabs.indexOf(wsPath) : -1
       tabState.openTabs.splice(srcIdx >= 0 ? srcIdx + 1 : tabState.openTabs.length, 0, diffTabId)
@@ -822,16 +938,23 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     diffRefreshTimer = window.setTimeout(() => {
       diffRefreshTimer = null
       if (tabState.activePath && isDiffId(tabState.activePath)) {
-        const { path, staged, origPath } = activeDiffArgs ?? { ...diffTabInfo(tabState.activePath), origPath: undefined }
-        void openGitDiffTab(path, staged, true, origPath)
+        const { path, staged, origPath, rootName } = activeDiffArgs ?? { ...diffTabInfo(tabState.activePath), origPath: undefined, rootName: undefined }
+        void openGitDiffTab(path, staged, true, origPath, rootName)
       }
     }, DIFF_REFRESH_DEBOUNCE_MS)
   }
 
   function syncBranchLabel(): void {
     if (!elements.sbBranchName) return
-    elements.sbBranchName.textContent = gitState?.branch
-      ? gitState.branch
+    const states = [...rootStates.values()].filter((e) => e.gitState)
+    if (states.length > 1) {
+      elements.sbBranchName.textContent = `${states.length} folders`
+      elements.sbBranchName.title = states.map((e) => `${e.root.name}: ${e.gitState!.branch || 'HEAD'}`).join('\n')
+      return
+    }
+    const state = states[0]?.gitState
+    elements.sbBranchName.textContent = state?.branch
+      ? state.branch
       : workspace.isRealDirectory
         ? workspace.displayName
         : 'browser'
@@ -841,6 +964,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
   function renderLocalScm(): void {
     if (elements.scmLegal) {
+      elements.scmLegal.classList.remove('is-hidden')
       elements.scmLegal.innerHTML = 'Commits are recorded in this browser. No <code>.git</code> directory is written and nothing is pushed.'
     }
     if (elements.scmEmptyTitle) elements.scmEmptyTitle.textContent = 'No changes'
@@ -854,22 +978,88 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
     const staged = changes.filter((scmChange) => repo.isStaged(scmChange.file.path))
     const unstaged = changes.filter((scmChange) => !repo.isStaged(scmChange.file.path))
+    const multiRoot = workspace.roots.length > 1
 
     empty.classList.toggle('is-hidden', changes.length > 0 || repo.commits.length > 0)
     list.replaceChildren()
 
-    if (staged.length) {
-      const section = scmSection('Staged Changes', staged.length)
-      scmSectionAction(section, 'Unstage all', 'Unstage every change', 'unstage-all')
-      list.appendChild(section)
-      for (const change of staged) list.appendChild(scmRow(change, true))
-    }
+    if (multiRoot) {
+      const byRoot = new Map<string, { staged: ScmChange[]; unstaged: ScmChange[] }>()
+      for (const change of changes) {
+        const root = workspace.rootFor(change.file.path)?.root
+        const key = root?.name ?? 'local'
+        const bucket = byRoot.get(key) ?? { staged: [], unstaged: [] }
+        if (repo.isStaged(change.file.path)) bucket.staged.push(change)
+        else bucket.unstaged.push(change)
+        byRoot.set(key, bucket)
+      }
+      for (const root of workspace.roots) {
+        const bucket = byRoot.get(root.name)
+        const wrapper = document.createElement('div')
+        wrapper.className = 'scm-root'
+        wrapper.dataset.root = root.name
+        const header = document.createElement('div')
+        header.className = 'scm-root-header'
+        const folderEl = document.createElement('span')
+        folderEl.className = 'scm-folder'
+        folderEl.textContent = root.name
+        folderEl.title = root.name
+        header.appendChild(folderEl)
+        const countEl = document.createElement('span')
+        countEl.className = 'scm-root-count'
+        countEl.textContent = bucket ? String(bucket.staged.length + bucket.unstaged.length) : '0'
+        header.appendChild(countEl)
+        wrapper.appendChild(header)
+        if (bucket?.staged.length) {
+          const { head, body } = scmCollapsibleSection(`staged-${root.name}`, 'Staged Changes', bucket.staged.length, 'Unstage all', 'Unstage everything in this folder', 'unstage-all')
+          wrapper.appendChild(head)
+          for (const change of bucket.staged) body.appendChild(scmRow(change, true))
+          wrapper.appendChild(body)
+        }
+        if (bucket?.unstaged.length) {
+          const { head, body } = scmCollapsibleSection(`changes-${root.name}`, 'Changes', bucket.unstaged.length, 'Stage all', 'Stage everything in this folder', 'stage-all')
+          wrapper.appendChild(head)
+          for (const change of bucket.unstaged) body.appendChild(scmRow(change, false))
+          wrapper.appendChild(body)
+        }
+        if (!bucket || (!bucket.staged.length && !bucket.unstaged.length)) {
+          const line = document.createElement('div')
+          line.className = 'scm-root-clean'
+          line.textContent = 'Working tree clean'
+          wrapper.appendChild(line)
+        }
+        list.appendChild(wrapper)
+      }
+      const orphan = byRoot.get('local')
+      if (orphan?.staged.length || orphan?.unstaged.length) {
+        const wrapper = document.createElement('div')
+        wrapper.className = 'scm-root'
+        wrapper.dataset.root = 'local'
+        const header = document.createElement('div')
+        header.className = 'scm-root-header'
+        const folderEl = document.createElement('span')
+        folderEl.className = 'scm-folder'
+        folderEl.textContent = 'local'
+        header.appendChild(folderEl)
+        wrapper.appendChild(header)
+        for (const change of orphan.staged) wrapper.appendChild(scmRow(change, true))
+        for (const change of orphan.unstaged) wrapper.appendChild(scmRow(change, false))
+        list.appendChild(wrapper)
+      }
+    } else {
+      if (staged.length) {
+        const { head, body } = scmCollapsibleSection('staged', 'Staged Changes', staged.length, 'Unstage all', 'Unstage every change', 'unstage-all')
+        list.appendChild(head)
+        for (const change of staged) body.appendChild(scmRow(change, true))
+        list.appendChild(body)
+      }
 
-    if (unstaged.length) {
-      const section = scmSection('Changes', unstaged.length)
-      scmSectionAction(section, 'Stage all', 'Stage every change for the next commit', 'stage-all')
-      list.appendChild(section)
-      for (const change of unstaged) list.appendChild(scmRow(change, false))
+      if (unstaged.length) {
+        const { head, body } = scmCollapsibleSection('changes', 'Changes', unstaged.length, 'Stage all', 'Stage every change for the next commit', 'stage-all')
+        list.appendChild(head)
+        for (const change of unstaged) body.appendChild(scmRow(change, false))
+        list.appendChild(body)
+      }
     }
 
     if (repo.commits.length) {
@@ -880,11 +1070,11 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     }
 
     syncScmBadge(changes.length)
-    syncCommitBox(staged.length, changes.length)
+    syncCommitBox(staged.length)
   }
 
   function renderScm(): void {
-    if (gitPhase === 'ready' && gitState) {
+    if (gitPhase === 'ready' && [...rootStates.values()].some((e) => e.gitState)) {
       renderGitScm()
       return
     }
@@ -914,9 +1104,8 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
       : 'Source Control'
   }
 
-  function syncCommitBox(staged: number, changed: number): void {
+  function syncCommitBox(staged: number): void {
     const buttonEl = elements.scmCommit
-    const note = elements.scmCommitNote
     if (!buttonEl) return
     const hasMessage = (elements.scmMessage?.value ?? '').trim().length > 0
     buttonEl.disabled = staged === 0 || !hasMessage
@@ -925,13 +1114,6 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
       : hasMessage
         ? `Commit ${staged} staged file${staged === 1 ? '' : 's'}`
         : 'A commit needs a message'
-    if (note) {
-      note.textContent = staged
-        ? `${staged} of ${changed} change${changed === 1 ? '' : 's'} staged`
-        : changed
-          ? 'Nothing staged yet'
-          : 'Nothing to commit'
-    }
   }
 
   /* ── actions ──────────────────────────────────────────────── */
@@ -959,9 +1141,11 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
   }
 
   async function commitScm(): Promise<void> {
-    if (gitPhase === 'ready' && gitState) {
+    if (gitPhase === 'ready') {
+      const entries = [...rootStates.values()].filter((e) => e.gitState)
+      const stagedTotal = totalGitCounts().staged
       const message = elements.scmMessage?.value ?? ''
-      if (gitState.staged.length === 0) {
+      if (stagedTotal === 0) {
         toast('Stage a change before committing', 'err')
         return
       }
@@ -970,19 +1154,28 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
         elements.scmMessage?.focus()
         return
       }
-      try {
-        const result = await gitCommit(gitDir()!, message.trim())
+      const succeeded: string[] = []
+      const failed: string[] = []
+      for (const entry of entries) {
+        if (countsForState(entry.gitState).staged === 0) continue
+        try {
+          const result = await gitCommit(entry.repoDir, message.trim())
+          const firstLine = (result.output || '').split('\\n')[0]
+          const commitMatch = firstLine.match(/^\\[[^\\]]+\\]\\s*(.+)$/)
+          succeeded.push(`${entry.root.name}: ${commitMatch?.[1] ?? firstLine ?? 'done'}`)
+        } catch (err) {
+          failed.push(`${entry.root.name}: ${(err as Error).message.split('\\n')[0]}`)
+        }
+      }
+      if (succeeded.length) {
         if (elements.scmMessage) elements.scmMessage.value = ''
-        const firstLine = (result.output || '').split('\\n')[0]
-        const commitMatch = firstLine.match(/^\\[[^\\]]+\\]\\s*(.+)$/)
-        toast(`Committed — ${commitMatch?.[1] ?? firstLine ?? 'done'}`, 'ok')
+        toast(succeeded.length === 1 ? `Committed — ${succeeded[0]}` : `Committed — ${succeeded.length} folders`, 'ok')
         await refreshGit()
         refreshActiveDiffSoon()
         renderTabs()
         renderTree()
-      } catch (err) {
-        toast(`git commit: ${(err as Error).message.split('\\n')[0]}`, 'err')
       }
+      for (const failure of failed) toast(`git commit: ${failure}`, 'err')
       return
     }
 
@@ -1042,7 +1235,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     const rowEl = (e.target as HTMLElement).closest<HTMLElement>('[data-git-path]')
     if (!rowEl) return
     e.preventDefault()
-    void openGitDiffTab(rowEl.dataset.gitPath!, rowEl.dataset.gitKind === 'staged', false, rowEl.dataset.gitOrig)
+    void openGitDiffTab(rowEl.dataset.gitPath!, rowEl.dataset.gitKind === 'staged', false, rowEl.dataset.gitOrig, rowEl.dataset.gitRoot)
   })
 
   elements.scmList?.addEventListener('click', (e) => {
@@ -1054,10 +1247,11 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
       const rowEl = target.closest<HTMLElement>('[data-git-path]')
       const path = rowEl?.dataset.gitPath
       if (!path) return
-      const repoDir = gitDir()
-      if (!repoDir) return
+      const entry = rowEl?.dataset.gitRoot ? rootStates.get(rowEl.dataset.gitRoot) : pickDiffEntry()
+      if (!entry?.repoDir) return
+      const repoDir = entry.repoDir
       if (gitAction === 'open') {
-        const wsPath = repoToWs(path)
+        const wsPath = wsPathForEntry(entry, path)
         if (wsPath && workspace.get(wsPath)) openFile(wsPath)
         else toast('Not in the open folder', 'err')
         return
@@ -1073,7 +1267,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
         ).then((userConfirmed) => {
           if (!userConfirmed) return
           void gitOp(() => gitDiscard(repoDir, path)).then((done) => {
-            if (done) void reloadFromDisk(path)
+            if (done && entry.root) void reloadFromDisk(entry.root.name, path)
           })
         })
       }
@@ -1081,23 +1275,27 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
     }
     const gitRow = target.closest<HTMLElement>('[data-git-path]')
     if (gitRow) {
-      void openGitDiffTab(gitRow.dataset.gitPath!, gitRow.dataset.gitKind === 'staged', false, gitRow.dataset.gitOrig)
+      void openGitDiffTab(gitRow.dataset.gitPath!, gitRow.dataset.gitKind === 'staged', false, gitRow.dataset.gitOrig, gitRow.dataset.gitRoot)
       return
     }
 
     const bulk = target.closest<HTMLElement>('[data-scm-bulk]')?.dataset.scmBulk
-    if (bulk === 'git-stage-all') {
-      const repoDir = gitDir()
-      if (repoDir) void gitOp(() => gitStage(repoDir))
-      return
-    }
-    if (bulk === 'git-unstage-all') {
-      const repoDir = gitDir()
-      if (repoDir) void gitOp(() => gitUnstage(repoDir))
+    if (bulk === 'git-stage-all' || bulk === 'git-unstage-all') {
+      const rootEl = target.closest<HTMLElement>('[data-root]')
+      const rootName = rootEl?.dataset.root
+      const entry = rootName ? rootStates.get(rootName) : pickDiffEntry()
+      if (entry?.repoDir) {
+        if (bulk === 'git-stage-all') void gitOp(() => gitStage(entry.repoDir))
+        else void gitOp(() => gitUnstage(entry.repoDir))
+      }
       return
     }
     if (bulk) {
-      const changed = scmChangedFiles().map((scmChange) => scmChange.path)
+      const rootEl = target.closest<HTMLElement>('[data-root]')
+      const rootName = rootEl?.dataset.root
+      const changed = scmChangedFiles()
+        .filter((f) => !rootName || rootName === 'local' || workspace.rootFor(f.path)?.root.name === rootName)
+        .map((f) => f.path)
       if (bulk === 'stage-all') repo.stage(changed)
       else repo.unstage(changed)
       renderScm()
@@ -1142,7 +1340,7 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
 
   elements.scmMessage?.addEventListener('input', () => {
     if (gitPhase === 'ready') syncCommitBoxGit()
-    else syncCommitBox(repoStagedCount(), scmChangedFiles().length)
+    else syncCommitBox(repoStagedCount())
   })
   elements.scmMessage?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -1157,7 +1355,9 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
   })
   elements.diffOpenFile?.addEventListener('click', () => {
     if (!tabState.activePath || !isDiffId(tabState.activePath)) return
-    const wsPath = repoToWs(diffTabInfo(tabState.activePath).path)
+    const rootName = activeDiffArgs?.rootName
+    const entry = pickDiffEntry(rootName)
+    const wsPath = entry ? wsPathForEntry(entry, diffTabInfo(tabState.activePath).path) : null
     if (wsPath && workspace.get(wsPath)) openFile(wsPath)
     else toast('That file is outside the open folder', 'err')
   })
@@ -1191,10 +1391,9 @@ export function createSourceControl(deps: SourceControlDeps): SourceControl {
   })
 
   function resetForNewFolder(): void {
-    gitState = null
+    rootStates.clear()
     gitPhase = 'unknown'
     gitSerialized = ''
-    gitHistory = []
     setIgnoredPaths(new Set())
   }
 

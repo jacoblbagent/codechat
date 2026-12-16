@@ -36,6 +36,7 @@
 
   --fg: #abb2bf;
   --fg-dim: #5c6370;
+  --fg-dim-light: #7d8590;
   --fg-bright: #d7dae0;
   --fg-placeholder: #5c6370;
   --fg-code: #abb2bf;
@@ -118,6 +119,7 @@
 
   --fg: #383a42;
   --fg-dim: #a0a1a7;
+  --fg-dim-light: #bdbdc2;
   --fg-bright: #202227;
   --fg-placeholder: #a0a1a7;
   --fg-code: #383a42;
@@ -235,13 +237,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .scm-branch {
   display: flex; align-items: center; gap: 6px;
-  padding: 4px 2px 8px; font-size: 12px; color: var(--fg);
+  padding: 4px 2px 0; font-size: 12px; color: var(--fg);
 }
 .scm-branch svg { color: var(--fg-dim); flex: none; }
-.scm-branch .scm-branch-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scm-branch .scm-upstream { color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scm-branch .scm-folder { font-weight: 600; color: var(--fg-dim-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scm-branch .scm-branch-name { font-weight: 400; font-size: 11px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scm-branch .scm-aheadbehind { color: var(--fg-dim); font-family: var(--mono); font-size: 11px; flex: none; }
-.scm-branch .mini-btn { margin-left: auto; flex: none; }
+.scm-branch .mini-btn { flex: none; }
+
+.scm-root { display: flex; flex-direction: column; }
+.scm-root + .scm-root { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.scm-root-header { display: flex; align-items: center; gap: 6px; padding: 2px 2px 6px; }
+.scm-root-header .scm-folder { font-weight: 600; color: var(--fg-dim-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scm-root-count { margin-left: auto; font-size: 11px; color: var(--fg-dim); font-family: var(--mono); }
+.scm-root-clean { padding: 2px 2px 6px; font-size: 11px; color: var(--fg-dim); }
 .scm-mark.is-A, .scm-mark.is-U { color: var(--green); }
 .scm-mark.is-M { color: var(--yellow); }
 .scm-mark.is-D { color: var(--red); }
@@ -393,6 +402,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .view-title { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg); }
 .view-title.is-path { text-transform: none; letter-spacing: 0.02em; }
+.view[data-view-panel="scm"] .view-title { text-transform: none; letter-spacing: 0.02em; }
 .view-actions { display: flex; gap: 2px; }
 .mini-btn {
   height: 20px; min-width: 20px; padding: 0 4px;
@@ -444,17 +454,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .scm-stat i { color: var(--red); font-style: normal; }
 
 /* ── Source Control: staging, commits, history ─────────────── */
-.scm-commit { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 8px; }
+.scm-commit { display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 0; }
 .scm-message {
-  width: 100%; min-height: 46px; max-height: 140px; resize: vertical;
+  width: 100%; min-height: 30px; max-height: 140px; resize: vertical;
   padding: 5px 7px; border-radius: 3px;
   background: var(--bg-input); color: var(--fg);
   border: 1px solid var(--border-strong); font: 12px var(--ui);
 }
 .scm-message:focus { border-color: var(--blue); outline: none; }
 .scm-commit-row { display: flex; align-items: center; gap: 8px; }
-.scm-commit-row .btn { flex: none; }
-.scm-commit-note { min-width: 0; font-size: 11px; color: var(--fg-dim); }
+.scm-commit-row .btn { flex: 1 1 auto; width: 100%; }
+
 .scm-commit-legal { margin: 0; font-size: 10.5px; line-height: 1.45; color: var(--fg-dim); }
 .scm-commit-legal code {
   padding: 0 3px; border-radius: 2px;
@@ -462,23 +472,32 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .scm-section {
-  display: flex; align-items: center; gap: 6px; padding: 9px 2px 3px;
-  font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
-  text-transform: uppercase; color: var(--fg-dim);
+  display: flex; align-items: center; gap: 6px; padding: 9px 0 3px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+  color: var(--fg-dim);
 }
 .scm-section-count {
   padding: 0 5px; border-radius: 8px; background: var(--bg-btn);
   font-size: 10px; font-weight: 600; letter-spacing: 0; color: var(--fg);
 }
 .scm-section-action { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.scm-section-head { display: flex; align-items: center; gap: 4px; }
+.scm-section-body { display: flex; flex-direction: column; }
 .scm-section-toggle {
   width: 100%; background: none; border: 0; cursor: pointer; text-align: left;
-  font: inherit; color: var(--fg-dim); border-radius: 3px;
+  font-family: inherit; font-size: 12px; letter-spacing: 0.05em;
+  font-weight: 400; color: var(--fg-dim-light); border-radius: 3px;
+  display: flex; align-items: center; gap: 6px; padding: 0;
 }
+.scm-section-toggle.is-collapsed { font-weight: 600; }
 .scm-section-toggle:hover { color: var(--fg); }
+.scm-section-head .scm-section-toggle { flex: 1; min-width: 0; }
 .scm-section-toggle:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
-.scm-section-chev { display: inline-flex; flex: none; color: var(--fg-dim); transition: transform 0.12s ease; }
+.scm-section-chev { display: inline-flex; flex: none; color: var(--fg-dim-light); transition: transform 0.12s ease; }
 .scm-section-chev.is-open { transform: rotate(90deg); }
+/* The history head is itself the toggle button — .scm-section-toggle's padding:0
+   would otherwise win over .scm-section's padding and misalign the gaps. */
+.scm-history-head { padding: 9px 0 3px; }
 
 .scm-commit-entry { display: flex; flex-direction: column; }
 .scm-commit-head {

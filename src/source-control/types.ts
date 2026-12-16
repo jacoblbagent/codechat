@@ -57,4 +57,5 @@ export interface DiffArgs {
   path: string
   staged: boolean
   origPath?: string
+  rootName?: string
 }
