@@ -4,7 +4,6 @@ import {
   ROUND_WARN,
   STALL_WARN,
   STALL_LIMIT,
-  TOOL_CALL_LIMITS,
   MUTATING_TOOLS,
 } from './constants'
 import { stableArgsKey } from './helpers'
@@ -15,8 +14,7 @@ import { stableArgsKey } from './helpers'
    model round-trip to get an optional note for the model and/or a stop reason.
 
    State is split into epochs: every successful mutating call starts a new
-   epoch, which re-allows reads/searches (their results may now differ) and
-   resets the per-tool discovery budgets. */
+   epoch, which re-allows reads/searches whose results may now differ. */
 
 function parseArgs(argsJson: string): Record<string, unknown> {
   try {
@@ -76,7 +74,6 @@ export function createToolGuard() {
   let roundProductive = false
   const seenCalls = new Map<string, string>() // epoch-scoped key -> first call's args
   const seenOutputs = new Set<string>()
-  const budget = new Map<string, number>() // per-tool calls this epoch
 
   // Returns null when the call may run, or the tool message to send instead.
   function before(name: string, argsJson: string): string | null {
@@ -93,15 +90,6 @@ export function createToolGuard() {
       if (looseScoped) seenCalls.set(looseScoped, argsJson)
     }
 
-    const limit = TOOL_CALL_LIMITS[name]
-    if (limit !== undefined) {
-      const used = (budget.get(name) ?? 0) + 1
-      budget.set(name, used)
-      if (used > limit) {
-        stopReason = `${name} limit reached (${limit} calls without a change)`
-        return `error: ${stopReason} — this call was not run. Answer with the results you already have.`
-      }
-    }
     return null
   }
 
@@ -109,7 +97,6 @@ export function createToolGuard() {
   function after(name: string, ok: boolean, output: string): string {
     if (ok && MUTATING_TOOLS.has(name)) {
       epoch += 1
-      budget.clear()
       roundProductive = true
       return ''
     }
@@ -119,11 +106,6 @@ export function createToolGuard() {
         seenOutputs.add(key)
         roundProductive = true
       }
-    }
-    const limit = TOOL_CALL_LIMITS[name]
-    const used = budget.get(name) ?? 0
-    if (limit !== undefined && used === limit - 1) {
-      return `\n\nnote: 1 ${name} call left before tool use ends for this turn.`
     }
     return ''
   }

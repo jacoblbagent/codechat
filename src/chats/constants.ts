@@ -53,16 +53,6 @@ export const ROUND_WARN = 5
 export const STALL_WARN = 3
 export const STALL_LIMIT = 5
 
-// Discovery calls allowed per tool since the last successful change. Small
-// local models loop on near-identical queries; a successful edit/write resets
-// the budget, so long multi-step tasks are not cut off.
-export const TOOL_CALL_LIMITS: Record<string, number> = {
-  search_files: 10,
-  find_files: 8,
-  list_files: 6,
-  list_directory: 10,
-}
-
 // Tools that change the workspace. A success advances the guard's epoch,
 // which re-allows reads/searches whose results may now differ.
 export const MUTATING_TOOLS = new Set([
