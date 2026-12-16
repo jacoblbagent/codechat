@@ -1605,10 +1605,11 @@ button, a, input, select, textarea, label,
 .scm-commit-static:hover { background: none; }
 
 .edit-area {
-  width: 100%; box-sizing: border-box; resize: vertical;
-  font: 13px/1.5 inherit; font-family: inherit; color: var(--fg);
-  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-  padding: 7px 9px; outline: none;
+  width: 100%; box-sizing: border-box; resize: none;
+  max-height: 180px; min-height: 44px;
+  font: 13px/1.45 var(--ui); color: var(--fg);
+  background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 8px 10px; outline: none;
 }
 .edit-area:focus { border-color: var(--blue); }
 .edit-actions { display: flex; gap: 6px; align-items: center; margin-top: 6px; justify-content: flex-end; }

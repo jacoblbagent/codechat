@@ -868,7 +868,12 @@ export function createChatPanel(deps: ChatDeps) {
     const editArea = document.createElement('textarea')
     editArea.className = 'edit-area'
     editArea.value = turn.content ?? ''
-    editArea.rows = Math.min(12, Math.max(2, (turn.content ?? '').split('\n').length))
+
+    const growEdit = (): void => {
+      editArea.style.height = 'auto'
+      editArea.style.height = `${Math.min(editArea.scrollHeight, 180)}px`
+    }
+    editArea.addEventListener('input', growEdit)
 
     const actionRow = document.createElement('div')
     actionRow.className = 'edit-actions'
@@ -902,6 +907,7 @@ export function createChatPanel(deps: ChatDeps) {
 
     actionRow.append(saveButton, cancelButton)
     turn.bodyEl.replaceChildren(editArea, actionRow)
+    growEdit()
     editArea.focus()
     editArea.setSelectionRange(editArea.value.length, editArea.value.length)
   }
