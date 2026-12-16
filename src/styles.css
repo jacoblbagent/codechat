@@ -956,6 +956,33 @@ kbd {
 .chat-tabs-track::-webkit-scrollbar { height: 0; }
 .chat-tabs-pinned { flex: none; max-width: 100%; border-right: 2px solid var(--border); }
 .chat-tabs-track { flex: 1 1 auto; min-width: 0; }
+/* Accented edge indication: shown when the strip is scrolled fully to one end */
+.chat-tabs-track,
+.chat-tabs-pinned { position: relative; }
+.chat-tabs-track:not(.is-scroll-start)::after,
+.chat-tabs-pinned:not(.is-scroll-start)::after,
+.chat-tabs-track:not(.is-scroll-end)::before,
+.chat-tabs-pinned:not(.is-scroll-end)::before {
+  content: ''; position: sticky; z-index: 2; flex: none;
+  width: 18px; height: 100%; margin: 0; pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.chat-tabs-track:not(.is-scroll-start)::after,
+.chat-tabs-pinned:not(.is-scroll-start)::after {
+  margin-right: -18px;
+  background: linear-gradient(to right, var(--accent-soft), transparent);
+  box-shadow: inset -2px 0 0 0 var(--blue);
+}
+.chat-tabs-track:not(.is-scroll-end)::before,
+.chat-tabs-pinned:not(.is-scroll-end)::before {
+  margin-left: -18px;
+  background: linear-gradient(to left, var(--accent-soft), transparent);
+  box-shadow: inset 2px 0 0 0 var(--blue);
+}
+.chat-tabs-track.is-scroll-start::after,
+.chat-tabs-pinned.is-scroll-start::after,
+.chat-tabs-track.is-scroll-end::before,
+.chat-tabs-pinned.is-scroll-end::before { opacity: 0; }
 .chat-tab-pin {
   flex: none; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px;
   background: none; color: inherit; cursor: pointer;

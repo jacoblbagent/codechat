@@ -111,6 +111,15 @@ export function createTabStrip(deps: TabStripDeps) {
     trackEl.className = 'chat-tabs-track'
     for (const session of rest) trackEl.appendChild(buildTab(session))
     el.appendChild(trackEl)
+    updateScrollEdges()
+  }
+
+  function updateScrollEdges(): void {
+    for (const section of deps.el.querySelectorAll<HTMLElement>('.chat-tabs-track, .chat-tabs-pinned')) {
+      const max = section.scrollWidth - section.clientWidth
+      section.classList.toggle('is-scroll-start', max > 1 && section.scrollLeft <= 1)
+      section.classList.toggle('is-scroll-end', max > 1 && section.scrollLeft >= max - 1)
+    }
   }
 
   function wire(): void {
@@ -167,7 +176,11 @@ export function createTabStrip(deps: TabStripDeps) {
       if (delta === 0) return
       e.preventDefault()
       section.scrollLeft -= delta
+      updateScrollEdges()
     }, { passive: false })
+
+    el.addEventListener('scroll', updateScrollEdges, { capture: true, passive: true })
+    window.addEventListener('resize', updateScrollEdges)
   }
 
   function sectionOf(sessionId: string): HTMLElement | null {
@@ -286,9 +299,10 @@ export function createTabStrip(deps: TabStripDeps) {
     render()
     revealTab(sessionId)
     focusTab(sessionId)
+    updateScrollEdges()
   }
 
-  return { render, wire, focusTab, revealTab }
+  return { render, wire, focusTab, revealTab, updateScrollEdges }
 }
 
 const PIN_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
