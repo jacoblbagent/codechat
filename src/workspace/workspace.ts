@@ -71,7 +71,9 @@ export function adjustCase(match: string, replacement: string): string {
 }
 
 export function isDistPath(path: string): boolean {
-  return /(^|[^A-Za-z0-9])dist([^A-Za-z0-9]|$)/.test(path)
+  // `dist`, `dist_electron`, `dist-electron`, `dist2`, ... — but not `distance`
+  // (a letter right before or after "dist" means it's a different word).
+  return /(^|[^A-Za-z])dist([^A-Za-z]|$)/.test(path)
 }
 
 function extensionFor(name: string): string {

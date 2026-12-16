@@ -1,5 +1,6 @@
 import { escapeHtml } from '../lib/escape'
 import { fileIcon } from '../monaco'
+import { isDistPath } from '../workspace/workspace'
 import type { QuickItem } from './types'
 
 export interface QuickOpenDeps {
@@ -34,7 +35,7 @@ function parseLineSuffix(query: string): { pathQuery: string; line: number | nul
 }
 
 function isHiddenPath(path: string): boolean {
-  return path.split('/').some((seg) => seg.startsWith('.'))
+  return path.split('/').some((seg) => seg.startsWith('.') || seg === 'node_modules') || isDistPath(path)
 }
 
 function collectQuickItems(): QuickItem[] {
