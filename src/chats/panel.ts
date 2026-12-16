@@ -22,7 +22,6 @@ import {
   type ToolCallRecord,
   type StoredState,
   type ChatSession,
-  type CtxSegment,
   type ChatAttachment,
   type UiEl,
 } from './types'
@@ -30,7 +29,6 @@ import {
 import {
   SYSTEM_PROMPT,
   AGENT_SYSTEM_PROMPT,
-  COMMANDS,
   SESSION_LIMIT,
   STICK_TOLERANCE_PX,
   INPUT_PLACEHOLDER,
@@ -38,9 +36,11 @@ import {
 
 import { dataUrlToBase64, createImageStager, sanitizeAttachments } from './helpers'
 import { createToolGuard } from './tool-guard'
-import { turnText, turnHasTools, sanitizeSegments, thinkLabel, titleFrom, escapeText, normRef, langFromPath, toolArgsSummary } from './helpers'
+import { turnText, turnHasTools, sanitizeSegments, thinkLabel, titleFrom, escapeText, normRef, toolArgsSummary } from './helpers'
 import { storedOf, readLocalState } from './persistence'
-import { createMentionPicker, mentionedPaths } from './helpers'
+import { createMentionPicker } from './helpers'
+import { createAttachButton, type AttachButton } from './attach-button'
+import { createContextPayload } from './context-payload'
 import { createTabStrip } from './tabs'
 import { createSessionPersistence } from './persistence'
 import { diffStat } from '../source-control'
@@ -54,10 +54,11 @@ export function createChatPanel(deps: ChatDeps) {
   let images!: ReturnType<typeof createImageStager>
   let tabStrip!: ReturnType<typeof createTabStrip>
   let sessionSearch: ReturnType<typeof createSessionSearch> | null = null
-  let attachBtn: HTMLButtonElement | null = null
+  let attachButton: AttachButton | null = null
   let insights: ReturnType<typeof createContextInsights> | null = null
   let sessionIdPopover: ReturnType<typeof createSessionIdPopover> | null = null
   let mentionPicker!: ReturnType<typeof createMentionPicker>
+  let contextPayload!: ReturnType<typeof createContextPayload>
 
   function activeSession(): ChatSession {
     return sessions.find((session) => session.id === activeId) ?? sessions[0]
@@ -273,6 +274,13 @@ export function createChatPanel(deps: ChatDeps) {
     toast: (message, kind) => deps.toast(message, kind),
     persist: () => persistence.persist(),
     imageStrip: el.imageStrip,
+  })
+
+  contextPayload = createContextPayload({
+    getContext: deps.getContext,
+    fileExists: deps.fileExists,
+    runAgentTool: deps.runAgentTool,
+    maxContextChars,
   })
 
   restore()
@@ -545,8 +553,8 @@ export function createChatPanel(deps: ChatDeps) {
     el.input.addEventListener('click', () => mentionPicker.update())
     window.addEventListener('resize', () => mentionPicker.close())
 
-    const attachBtn = document.getElementById('btn-attach-image')
-    attachBtn?.addEventListener('click', () => el.imagePicker.click())
+    const imageAttachBtn = document.getElementById('btn-attach-image')
+    imageAttachBtn?.addEventListener('click', () => el.imagePicker.click())
     el.imagePicker.addEventListener('change', async () => {
       const files = el.imagePicker.files
       if (files?.length) {
@@ -591,53 +599,10 @@ export function createChatPanel(deps: ChatDeps) {
 
     el.scroll.addEventListener('click', (e) => onMessageClick(e))
 
-    wireAttachButton()
-  }
-
-  function wireAttachButton(): void {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'chat-attach-btn'
-    button.hidden = true
-    button.innerHTML =
-      '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6 4 12l5 6M15 6l5 6-5 6"/></svg><span>Attach</span>'
-    button.addEventListener('mousedown', (e) => e.preventDefault())
-    button.addEventListener('click', () => attachChatSelection())
-    document.body.appendChild(button)
-    attachBtn = button
-
-    const hide = () => { button.hidden = true }
-    document.addEventListener('selectionchange', () => {
-      const selection = window.getSelection()
-      const anchorNode = selection?.anchorNode
-      const anchorElement = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement
-      const inTranscript = !!anchorElement?.closest?.('.msg-body') && el.scroll.contains(anchorElement)
-      if (!selection || selection.isCollapsed || !inTranscript) {
-        hide(); return
-      }
-      const rect = selection.getRangeAt(0).getBoundingClientRect()
-      if (!rect.width && !rect.height) {
-        hide(); return
-      }
-      if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        hide(); return
-      }
-      button.hidden = false
-      const buttonWidth = button.offsetWidth
-      const left = Math.min(Math.max(8, rect.left + rect.width / 2 - buttonWidth / 2), window.innerWidth - buttonWidth - 8)
-      const rawTop = rect.top >= 40 ? rect.top - 34 : rect.bottom + 6
-      const buttonTop = Math.min(Math.max(8, rawTop), window.innerHeight - 40)
-      button.style.left = `${left}px`
-      button.style.top = `${buttonTop}px`
+    attachButton = createAttachButton({
+      scroll: el.scroll,
+      onAttach: () => attachChatSelection(),
     })
-    el.scroll.addEventListener('scroll', hide, true)
-    el.scroll.addEventListener('wheel', hide, { passive: true })
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        hide()
-      }
-    })
-    window.addEventListener('resize', hide)
   }
 
   function onMessageClick(e: Event): void {
@@ -832,9 +797,7 @@ export function createChatPanel(deps: ChatDeps) {
     const inCode = !!anchorElement.closest('code') || !!anchorElement.closest('pre')
     const language = inCode && codeLanguageTag?.textContent?.trim() ? codeLanguageTag.textContent.trim() : 'markdown'
     addAttachment(activeSession(), { code, language, where: 'chat reply' })
-    if (attachBtn) {
-      attachBtn.hidden = true
-    }
+    attachButton?.hide()
     el.input.focus()
     return true
   }
@@ -967,82 +930,6 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   /* ── sending ──────────────────────────────────────────────── */
-  async function buildUserContent(session: ChatSession, rawText: string): Promise<{ wire: string; contextChars: number; truncated: boolean }> {
-    const text = rawText.trim()
-    const matchedCommand = Object.entries(COMMANDS).find(([command]) => text === command || text.startsWith(`${command} `))
-    const instruction = matchedCommand
-      ? text.length > matchedCommand[0].length
-        ? `${matchedCommand[1]}\n\nAdditional request: ${text.slice(matchedCommand[0].length).trim()}`
-        : matchedCommand[1]
-      : text
-
-    const payload = await contextPayload(session, text)
-    return {
-      wire: [instruction, ...payload.blocks].join('\n'),
-      contextChars: payload.segs.reduce((total, seg) => total + seg.chars, 0),
-      truncated: payload.truncated,
-    }
-  }
-
-  async function contextPayload(session: ChatSession, rawText: string): Promise<{ blocks: string[]; segs: CtxSegment[]; truncated: boolean }> {
-    const context = deps.getContext()
-    const language = context.language || 'plaintext'
-    const blocks: string[] = []
-    const segs: CtxSegment[] = []
-
-    if (context.path) {
-      const full = context.content
-      const truncated = full.length > maxContextChars()
-      const content = truncated ? full.slice(0, maxContextChars()) : full
-      blocks.push('', '---', `Active file: \`${context.path}\` (${language})`, '```' + language, content, '```')
-      if (truncated) {
-        blocks.push(`\n(Note: the file was truncated to ${maxContextChars()} characters.)`)
-      }
-      segs.push({ kind: 'file', label: context.path.split('/').pop()!, chars: content.length, truncated })
-    }
-
-    for (const path of mentionedPaths(rawText, (candidate) => deps.fileExists(candidate))) {
-      if (context.path && normRef(context.path) === path) {
-        continue
-      }
-      const toolResult = await deps.runAgentTool('read_file', JSON.stringify({ path }))
-      if (!toolResult.ok) {
-        blocks.push('', '---', `Referenced file: \`${path}\` — could not be read: ${toolResult.output}`)
-        continue
-      }
-      blocks.push('', '---', `Referenced file: \`${path}\``, '```' + langFromPath(path), toolResult.output, '```')
-      segs.push({ kind: 'file', label: path.split('/').pop()!, chars: toolResult.output.length })
-    }
-
-    const pinned = session.pinned
-    if (pinned.length) {
-      for (const attachment of pinned) {
-        blocks.push('', `Selected code from \`${attachment.where}\`:`, '```' + (attachment.language || language), attachment.code, '```')
-        segs.push({
-          kind: 'pinned',
-          label: attachment.where,
-          chars: attachment.code.length,
-        })
-      }
-    }
-    else {
-      const code = context.selection.trim()
-      if (code) {
-        blocks.push('', 'Selected text:', '```' + language, code, '```')
-        const selLines = context.selectionLines
-          ? context.selectionLines.end - context.selectionLines.start + 1
-          : code.split('\n').length
-        segs.push({
-          kind: 'selection',
-          label: `${selLines} line${selLines === 1 ? '' : 's'}`,
-          chars: code.length,
-        })
-      }
-    }
-
-    return { blocks, segs, truncated: segs.some((seg) => seg.truncated) }
-  }
-
   async function send(preset?: string): Promise<void> {
     const session = activeSession()
     if (session.streaming) {
@@ -1055,7 +942,7 @@ export function createChatPanel(deps: ChatDeps) {
     }
     mentionPicker.close()
 
-    const { wire: wireContent, contextChars, truncated: contextTruncated } = await buildUserContent(session, messageText)
+    const { wire: wireContent, contextChars, truncated: contextTruncated } = await contextPayload.buildUserContent(session, messageText)
     session.lastContext = { chars: contextChars, truncated: contextTruncated }
     const sentAttachments = session.pinned.slice()
     session.pinned = []
