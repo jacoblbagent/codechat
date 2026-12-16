@@ -1709,3 +1709,331 @@ button, a, input, select, textarea, label,
 }
 .mp-unload:hover:not(:disabled) { background: var(--bg-btn-hover); color: var(--fg-bright); }
 .mp-unload:disabled { opacity: 0.5; cursor: default; }
+
+/* ── Architecture overview modal ────────────────────────────── */
+:root,
+[data-theme='dark'] {
+  --arch-surface: #1e222a;
+  --arch-group-bg: #252a34;
+  --arch-group-bd: #454d5e;
+  --arch-divider: #555e70;
+  --arch-hdr-top-a: #2c88b8;
+  --arch-hdr-top-b: #243e52;
+  --arch-hdr-left-a: #b8685c;
+  --arch-hdr-left-b: #3d2a2a;
+  --arch-hdr-center-a: #4d8a5c;
+  --arch-hdr-center-b: #273b2f;
+  --arch-hdr-right-a: #5a79b8;
+  --arch-hdr-right-b: #28344a;
+  --arch-box-cyan-bg: #1e4254;
+  --arch-box-cyan-bd: #56b6c2;
+  --arch-box-green-bright-bg: #264d36;
+  --arch-box-green-bright-bd: #6ec47e;
+  --arch-box-green-bg: #243d2f;
+  --arch-box-green-bd: #73ad7e;
+  --arch-box-rose-bg: #452c30;
+  --arch-box-rose-bd: #c97f86;
+  --arch-box-cream-bg: #3e3b2b;
+  --arch-box-cream-bd: #c2b278;
+  --arch-box-indigo-bg: #2a344d;
+  --arch-box-indigo-bd: #7e9cd8;
+  --arch-box-amber-bg: #4a3c1f;
+  --arch-box-amber-bd: #e5c07b;
+  --arch-cyl-body: #323842;
+  --arch-cyl-top: #3e4552;
+  --arch-cyl-bd: #7f899c;
+  --arch-block-fill: #2c4359;
+  --arch-block-bd: #61afef;
+  --arch-arr-blue: #61afef;
+  --arch-arr-green: #7ec77b;
+  --arch-arr-cyan: #56b6c2;
+  --arch-arr-orange: #e59b4d;
+  --arch-text: #e6ebf5;
+  --arch-text-sub: #a9b3c6;
+  --arch-layer-fg: #8c96aa;
+}
+
+[data-theme='light'] {
+  --arch-surface: #f4f5f7;
+  --arch-group-bg: #ffffff;
+  --arch-group-bd: #6b7280;
+  --arch-divider: #8d95a5;
+  --arch-hdr-top-a: #47c1f2;
+  --arch-hdr-top-b: #e6f7fe;
+  --arch-hdr-left-a: #f2bba9;
+  --arch-hdr-left-b: #fdf3f0;
+  --arch-hdr-center-a: #b8dfbd;
+  --arch-hdr-center-b: #eff8f0;
+  --arch-hdr-right-a: #bdd4ef;
+  --arch-hdr-right-b: #f0f6fc;
+  --arch-box-cyan-bg: #7ee0ff;
+  --arch-box-cyan-bd: #2a7f9e;
+  --arch-box-green-bright-bg: #6ad971;
+  --arch-box-green-bright-bd: #2c7a33;
+  --arch-box-green-bg: #c6eccb;
+  --arch-box-green-bd: #4e8c57;
+  --arch-box-rose-bg: #e7cfd0;
+  --arch-box-rose-bd: #8f6b6d;
+  --arch-box-cream-bg: #f1f0c8;
+  --arch-box-cream-bd: #8e8a52;
+  --arch-box-indigo-bg: #cddaf1;
+  --arch-box-indigo-bd: #5673a8;
+  --arch-box-amber-bg: #fce26f;
+  --arch-box-amber-bd: #a88725;
+  --arch-cyl-body: #d9e0d3;
+  --arch-cyl-top: #e8ede3;
+  --arch-cyl-bd: #6d7569;
+  --arch-block-fill: #d9eef7;
+  --arch-block-bd: #597b91;
+  --arch-arr-blue: #3b74c4;
+  --arch-arr-green: #2c8f3b;
+  --arch-arr-cyan: #249ec7;
+  --arch-arr-orange: #df7a1c;
+  --arch-text: #1c2026;
+  --arch-text-sub: #4b5563;
+  --arch-layer-fg: #6b7280;
+}
+
+.arch-overlay {
+  padding: 20px;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.arch-modal {
+  width: min(1240px, 95vw);
+  max-height: 92vh;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.arch-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  flex: none;
+}
+.arch-modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.arch-modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg-bright);
+  line-height: 1.25;
+}
+.arch-modal-sub {
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.arch-head-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+.arch-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.arch-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.arch-leg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.arch-leg-dot.is-blue { background: var(--arch-arr-blue); }
+.arch-leg-dot.is-green { background: var(--arch-arr-green); }
+.arch-leg-dot.is-cyan { background: var(--arch-arr-cyan); }
+.arch-leg-dot.is-orange { background: var(--arch-arr-orange); }
+.arch-close-btn { flex: none; width: 26px; height: 26px; }
+
+.arch-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--arch-surface);
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.arch-svg {
+  width: 100%;
+  height: auto;
+  max-height: calc(92vh - 134px);
+  display: block;
+  user-select: none;
+}
+.arch-container {
+  fill: var(--arch-group-bg);
+  stroke: var(--arch-group-bd);
+  stroke-width: 1.6;
+}
+.arch-container-line {
+  stroke: var(--arch-group-bd);
+  stroke-width: 1.2;
+}
+.arch-divider {
+  stroke: var(--arch-divider);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 5;
+}
+.arch-group-title {
+  fill: var(--arch-text);
+  font: 600 13.5px var(--ui);
+  text-anchor: middle;
+}
+.arch-layer-sub {
+  fill: var(--arch-layer-fg);
+  font: 500 11.5px var(--ui);
+  text-anchor: middle;
+}
+
+.arch-box {
+  stroke-width: 1.5;
+  transition: filter 0.14s ease, stroke-width 0.14s ease;
+}
+.box-cyan { fill: var(--arch-box-cyan-bg); stroke: var(--arch-box-cyan-bd); }
+.box-green-bright { fill: var(--arch-box-green-bright-bg); stroke: var(--arch-box-green-bright-bd); }
+.box-green { fill: var(--arch-box-green-bg); stroke: var(--arch-box-green-bd); }
+.box-rose { fill: var(--arch-box-rose-bg); stroke: var(--arch-box-rose-bd); }
+.box-cream { fill: var(--arch-box-cream-bg); stroke: var(--arch-box-cream-bd); }
+.box-indigo { fill: var(--arch-box-indigo-bg); stroke: var(--arch-box-indigo-bd); }
+.box-amber { fill: var(--arch-box-amber-bg); stroke: var(--arch-box-amber-bd); }
+
+.arch-cyl-body { fill: var(--arch-cyl-body); stroke: var(--arch-cyl-bd); stroke-width: 1.5; }
+.arch-cyl-top { fill: var(--arch-cyl-top); stroke: var(--arch-cyl-bd); stroke-width: 1.5; }
+
+.arch-box-title {
+  fill: var(--arch-text);
+  font: 600 12.5px var(--ui);
+  text-anchor: middle;
+}
+.arch-box-sub {
+  fill: var(--arch-text-sub);
+  font: 400 10.5px var(--ui);
+  text-anchor: middle;
+}
+
+.arch-block-arrow {
+  fill: var(--arch-block-fill);
+  stroke: var(--arch-block-bd);
+  stroke-width: 1.25;
+  transition: opacity 0.14s ease;
+}
+.arch-edge {
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.14s ease, stroke-width 0.14s ease;
+}
+.edge-blue { stroke: var(--arch-arr-blue); }
+.edge-green { stroke: var(--arch-arr-green); }
+.edge-cyan { stroke: var(--arch-arr-cyan); }
+.edge-orange { stroke: var(--arch-arr-orange); }
+
+.arch-node {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.14s ease;
+}
+.arch-node:hover .arch-box,
+.arch-node:focus-visible .arch-box,
+.arch-node.is-focused .arch-box,
+.arch-node:hover .arch-cyl-body,
+.arch-node:focus-visible .arch-cyl-body,
+.arch-node.is-focused .arch-cyl-body {
+  stroke-width: 2.4;
+  filter: brightness(1.08);
+}
+
+.arch-svg.has-focus .arch-node:not(.is-focused) { opacity: 0.45; }
+.arch-svg.has-focus .arch-edge:not(.is-linked),
+.arch-svg.has-focus .arch-block-arrow:not(.is-linked) { opacity: 0.2; }
+.arch-svg.has-focus .arch-edge.is-linked { stroke-width: 2.8; opacity: 1; }
+.arch-svg.has-focus .arch-block-arrow.is-linked { opacity: 1; }
+
+.arch-inspector {
+  flex: none;
+  min-height: 56px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-side);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+.arch-inspector-hint {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.arch-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.arch-inspector-title {
+  font-size: 12.5px;
+  color: var(--fg-bright);
+}
+.arch-inspector-layer {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.arch-inspector-mods {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.arch-inspector-mods code {
+  font: 11px var(--mono);
+  color: var(--blue);
+  background: var(--bg-code-inline);
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.arch-inspector-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg);
+  line-height: 1.4;
+}
+.arch-inspector-flow {
+  color: var(--fg-dim);
+}
+
+@media (max-width: 780px) {
+  .arch-overlay { padding: 8px; }
+  .arch-modal { width: 98vw; max-height: 95vh; }
+  .arch-legend { display: none; }
+  .arch-inspector-mods { margin-left: 0; }
+}

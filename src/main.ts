@@ -50,6 +50,7 @@ import { fileMenuOpen, initCommands, setFileMenuOpen } from './app/commands'
 import { attachSelectionToChat, installKeymap } from './app/keymap'
 import { initShell, shellBridge } from './app/shell'
 import { toast, initToasts } from './ui'
+import { createArchitectureModal } from './ui/architecture-modal'
 
 import {
   initContextMenu,
@@ -667,6 +668,8 @@ document.getElementById('btn-open-settings')?.addEventListener('click', () => {
   if (settingsPage.isOpen) closeSettings()
   else openSettings()
 })
+
+createArchitectureModal(document.getElementById('btn-open-architecture'))
 
 elements.thinkSelect.addEventListener('change', () => {
   const settingDef = settingById('codechat.reasoning')
