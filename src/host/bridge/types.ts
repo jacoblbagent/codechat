@@ -80,7 +80,7 @@ export interface GitCommitEntry {
   at: number
 }
 
-export type HostWorkspace = ReturnType<typeof import('../workspace').createWorkspace>
+export type HostWorkspace = ReturnType<typeof import('../../workspace').createWorkspace>
 
 export interface HostSession {
   root: string

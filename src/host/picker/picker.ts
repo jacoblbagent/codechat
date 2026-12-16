@@ -1,12 +1,12 @@
-import { escapeHtml } from '../lib/escape'
-import { joinPath } from '../lib/paths'
-import { folderIcon } from '../monaco'
-import type { ToastAction, ToastKind } from '../ui'
-import { forgetHostPath, hostAvailable, hostInfo, hostList, hostRootOf, lastHostPath } from './host-fs'
+import { escapeHtml } from '../../lib/escape'
+import { joinPath } from '../../lib/paths'
+import { folderIcon } from '../../monaco'
+import type { ToastAction, ToastKind } from '../../ui'
+import { forgetHostPath, hostAvailable, hostInfo, hostList, hostRootOf, lastHostPath } from '../bridge/host-fs'
 import { recentHostFolders } from './recent-folders'
 import { loadHostTree } from './tree'
 import { currentHostFolder } from './window'
-import type { HostEntry, HostSession, HostWorkspace } from './types'
+import type { HostEntry, HostSession, HostWorkspace } from '../bridge/types'
 
 export interface HostPickerDeps {
   workspace: HostWorkspace

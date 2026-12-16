@@ -1,5 +1,5 @@
 import { hostAvailable } from '../host'
-import { loadHostTree } from '../host/tree'
+import { loadHostTree } from '../host/picker/tree'
 import { JSON_SETTINGS, parseSettings, settingById } from '../settings'
 import { openFile, renderTabs } from '../tabs'
 import { saveSession } from '../tabs/session'

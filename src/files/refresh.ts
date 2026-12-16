@@ -1,6 +1,6 @@
 import { renderTree } from '../explorer'
-import { hostAvailable, hostFileHandle, hostTree } from '../host/host-fs'
-import { renderRecentFolders } from '../host/recents'
+import { hostAvailable, hostFileHandle, hostTree } from '../host/bridge/host-fs'
+import { renderRecentFolders } from '../host/picker/recents'
 import { joinPath } from '../lib/paths'
 import { activateTab, hidePreviews, isSpecialId, previewSource, renderTabs, tabState } from '../tabs'
 import { toast } from '../ui'

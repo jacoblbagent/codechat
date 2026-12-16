@@ -1,7 +1,7 @@
 import type { ToastKind } from '../ui'
 
-const pickerReady = import.meta.env.DEV ? import('../host/picker') : null
-const pickerStateReady = import.meta.env.DEV ? import('../host/picker-state') : null
+const pickerReady = import.meta.env.DEV ? import('../host/picker/picker') : null
+const pickerStateReady = import.meta.env.DEV ? import('../host/picker/picker-state') : null
 
 export interface KeymapDeps {
   elements: { body: HTMLElement }

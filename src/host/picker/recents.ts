@@ -1,5 +1,5 @@
-import { escapeHtml } from '../lib/escape'
-import { folderIcon } from '../monaco'
+import { escapeHtml } from '../../lib/escape'
+import { folderIcon } from '../../monaco'
 import { recentHostFolders } from './recent-folders'
 
 export function renderRecentFolders(): void {

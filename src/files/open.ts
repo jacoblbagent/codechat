@@ -1,8 +1,8 @@
 import type { RelaunchState } from '../app/types'
 import { renderTree } from '../explorer'
-import { hostAvailable, hostOpenFile } from '../host/host-fs'
-import { renderRecentFolders } from '../host/recents'
-import { loadHostTree } from '../host/tree'
+import { hostAvailable, hostOpenFile } from '../host/bridge/host-fs'
+import { renderRecentFolders } from '../host/picker/recents'
+import { loadHostTree } from '../host/picker/tree'
 import { loadSession, saveSession } from '../tabs/session'
 import { openFile, renderTabs, tabState, type Session } from '../tabs'
 import { toast } from '../ui'
@@ -64,7 +64,7 @@ export async function addFolder(): Promise<void> {
   const d = deps!
   try {
     if (import.meta.env.DEV && (await hostAvailable())) {
-      const { openHostPickerFor } = await import('../host/picker')
+      const { openHostPickerFor } = await import('../host/picker/picker')
       await openHostPickerFor(true)
       return
     }
@@ -133,7 +133,7 @@ export async function restoreLastFolder(): Promise<void> {
 
 export async function reopenLastFolder(): Promise<void> {
   if (import.meta.env.DEV) {
-    const { restoreHostFolder } = await import('../host/picker')
+    const { restoreHostFolder } = await import('../host/picker/picker')
     if (await restoreHostFolder()) return
   }
   const handles = await loadLastWorkspace()

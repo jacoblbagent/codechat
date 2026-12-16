@@ -10,9 +10,9 @@ export function installFileListeners(): void {
   document.getElementById('btn-open-folder')?.addEventListener('click', () => {
     void (async () => {
       if (import.meta.env.DEV) {
-        const { hostAvailable } = await import('../host/host-fs')
+        const { hostAvailable } = await import('../host/bridge/host-fs')
         if (await hostAvailable()) {
-          const { openHostPicker } = await import('../host/picker')
+          const { openHostPicker } = await import('../host/picker/picker')
           await openHostPicker()
           return
         }

@@ -1,7 +1,7 @@
-import { joinPath } from '../lib/paths'
-import { hostDirectoryHandle, hostFileHandle, hostPaths, hostTree, rememberHostPath } from './host-fs'
+import { joinPath } from '../../lib/paths'
+import { hostDirectoryHandle, hostFileHandle, hostPaths, hostTree, rememberHostPath } from '../bridge/host-fs'
 import { rememberRecentHostFolder } from './recent-folders'
-import type { HostWorkspace } from './types'
+import type { HostWorkspace } from '../bridge/types'
 
 export async function loadHostTree(workspace: HostWorkspace, path: string, addRoot = false): Promise<{ opened: number; skipped: number }> {
   const ws = workspace

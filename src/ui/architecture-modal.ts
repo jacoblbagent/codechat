@@ -138,7 +138,7 @@ const ARCH_NODES: Record<string, ArchNodeInfo> = {
     title: 'Host Filesystem & Git Repo',
     layer: 'External / Local Storage',
     summary: 'Project source trees on disk, .git repositories for live diff/numstat, and ~/.codechat/sessions.json for cross-origin chat sync.',
-    modules: ['server/host-bridge.ts', 'src/host/git-stats.ts'],
+    modules: ['server/host-bridge.ts', 'src/host/bridge/git-stats.ts'],
     flows: ['Read/written via Host Bridge (dev/Electron) or browser File System Access API (static)'],
   },
 }

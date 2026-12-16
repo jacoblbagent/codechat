@@ -1,6 +1,6 @@
 
 import { BASE, BRIDGE, LAST_KEY } from './constants'
-import { joinPath } from '../lib/paths'
+import { joinPath } from '../../lib/paths'
 
 export { joinPath }
 import type { HostEntry, HostInfo, HostTree, HostOpen, HostPaths, HostFileHandleLike, HostDirectoryHandleLike, GitStatus, GitCommitEntry } from './types'

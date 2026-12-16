@@ -1,5 +1,5 @@
-import { hostRootOf } from './host-fs'
-import type { HostWorkspace } from './types'
+import { hostRootOf } from '../bridge/host-fs'
+import type { HostWorkspace } from '../bridge/types'
 
 export function currentHostFolder(workspace: HostWorkspace): string {
   if (!import.meta.env.DEV) return ''

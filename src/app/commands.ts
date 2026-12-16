@@ -1,4 +1,4 @@
-import { hostAvailable, lastHostPath } from '../host/host-fs'
+import { hostAvailable, lastHostPath } from '../host/bridge/host-fs'
 import { openQuickOpen } from '../quick-open'
 import { toggleTheme } from '../layout'
 import type { Workspace } from '../tabs/types'
@@ -6,7 +6,7 @@ import { loadLastWorkspace } from '../workspace'
 import { confirmDiscardIfDirty, shellBridge } from './shell'
 import { toast } from '../ui'
 
-const pickerReady = import.meta.env.DEV ? import('../host/picker') : null
+const pickerReady = import.meta.env.DEV ? import('../host/picker/picker') : null
 
 export interface CommandsDeps {
   workspace: Workspace

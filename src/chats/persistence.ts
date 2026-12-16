@@ -125,7 +125,7 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
     if (!import.meta.env.DEV || deps.streaming()) return
     let remote: StoredState | null = null
     try {
-      const bridge = await (import.meta.env.DEV ? import('../host/session-sync') : null)
+      const bridge = await (import.meta.env.DEV ? import('../host/bridge/session-sync') : null)
       if (!bridge) return
       remote = (await bridge.readRemoteSessions()) as StoredState | null
     } catch {
@@ -178,7 +178,7 @@ export function createSessionPersistence(deps: SessionPersistenceDeps) {
 
   async function pushToBridge(state: StoredState): Promise<void> {
     try {
-      const bridge = await (import.meta.env.DEV ? import('../host/session-sync') : null)
+      const bridge = await (import.meta.env.DEV ? import('../host/bridge/session-sync') : null)
       if (!bridge) return
       const remote = (await bridge.readRemoteSessions()) as StoredState | null
       const merged = mergeStoredStates(withoutPristine(state), remote) ?? state

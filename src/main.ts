@@ -19,10 +19,10 @@ import { settingById, createSettingsState } from './settings'
 import { createSettingsJsonView } from './settings'
 import { createSettingsPage } from './settings'
 import { createWorkspace } from './workspace'
-import { hostRootOf } from './host/host-fs'
-import { installHostUi } from './host/host-ui'
-import { renderRecentFolders } from './host/recents'
-import { currentHostFolder, updateWindowTitle } from './host/window'
+import { hostRootOf } from './host/bridge/host-fs'
+import { installHostUi } from './host/picker/host-ui'
+import { renderRecentFolders } from './host/picker/recents'
+import { currentHostFolder, updateWindowTitle } from './host/picker/window'
 import { createAgentTools, runAgentTool } from './agent'
 import type { Session } from './tabs'
 import {
@@ -285,7 +285,7 @@ initFiles({
 })
 installFileListeners()
 if (import.meta.env.DEV) {
-  void import('./host/picker').then((m) => m.initHostPicker({
+  void import('./host/picker/picker').then((m) => m.initHostPicker({
     workspace,
     toast,
     applyDirectory: (opened, skipped, session) => applyDirectory(opened, skipped, session),
@@ -730,7 +730,7 @@ void (async () => {
       if (state && await applyRelaunchState(state).catch(() => false)) return
     }
     if (await openLinkedFile()) return
-    const { restoreHostFolder } = await import('./host/picker')
+    const { restoreHostFolder } = await import('./host/picker/picker')
     if (await restoreHostFolder()) return
   }
   await restoreLastFolder()
