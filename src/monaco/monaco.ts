@@ -296,6 +296,7 @@ export function installCursorHistory(deps: CursorHistoryDeps): CursorHistory {
         const lineLen = model.getLineLength(line)
         const column = Math.max(1, Math.min(entry.column, lineLen + 1))
         editor.setPosition({ lineNumber: line, column })
+        editor.revealPositionInCenterIfOutsideViewport({ lineNumber: line, column })
         lastRecordedKey = `${entry.path}:${line}:${column}`
       }
       editor.focus()
