@@ -119,7 +119,7 @@ export function initShell(d: ShellDeps): void {
   // Manual rebuild/reload: the dev server never hot-reloads or restarts on its
   // own and the Electron shell detects staleness only at boot, so this button is
   // the always-visible path to "pick up new source". Hidden everywhere without a
-  // live dev server (the static Pages build has no source to re-fetch).
+  // the static production build has no source to re-fetch).
   void (() => {
     if (!import.meta.env.DEV) return
     document.getElementById('btn-reload')?.removeAttribute('hidden')

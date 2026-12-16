@@ -37,14 +37,6 @@ const ARCH_NODES: Record<string, ArchNodeInfo> = {
     modules: ['src/layout/', 'src/tabs/', 'src/app/shell.ts', 'src/ui/'],
     flows: ['Coordinates workbench geometry, tab sessions, and desktop shell IPC'],
   },
-  'target-static': {
-    id: 'target-static',
-    title: 'Static Web App (GitHub Pages)',
-    layer: 'Runtime Targets',
-    summary: 'Zero-backend static bundle built with Vite. Opens local folders via the browser File System Access API and talks directly to Ollama.',
-    modules: ['vite.config.ts', 'scripts/assert-static-clean.mjs'],
-    flows: ['Pure browser execution; no host bridge or PTY server included in dist/'],
-  },
   'target-dev': {
     id: 'target-dev',
     title: 'Vite Dev Server (Local / Tailnet)',
@@ -208,7 +200,7 @@ function buildDiagramSvg(): string {
 
   <!-- ══════════ Group 2: Left — Runtime Targets ══════════ -->
   <g class="arch-group">
-    <rect x="14" y="198" width="206" height="444" rx="14" class="arch-container" />
+    <rect x="14" y="198" width="206" height="400" rx="14" class="arch-container" />
     <rect x="14" y="198" width="206" height="30" fill="url(#arch-grad-left)" clip-path="url(#clip-left)" />
     <line x1="14" y1="228" x2="220" y2="228" class="arch-container-line" />
     <text x="117" y="218" class="arch-group-title">Runtime Targets</text>
@@ -242,12 +234,10 @@ function buildDiagramSvg(): string {
 
   <!-- ══════════ Wide Double-Headed Block Arrows (Targets <-> Core UI) ══════════ -->
   <g class="arch-block-arrows" aria-hidden="true">
-    <!-- Static Web App <-> UI -->
-    <polygon points="208,314 222,299 222,307 294,307 294,299 308,314 294,329 294,321 222,321 222,329" class="arch-block-arrow" data-links="target-static ui-monaco" />
     <!-- Vite Dev <-> UI -->
-    <polygon points="208,442 222,427 222,435 294,435 294,427 308,442 294,457 294,449 222,449 222,457" class="arch-block-arrow" data-links="target-dev ui-monaco" />
+    <polygon points="208,318 222,303 222,311 294,311 294,303 308,318 294,333 294,325 222,325 222,333" class="arch-block-arrow" data-links="target-dev ui-monaco" />
     <!-- Electron <-> UI -->
-    <polygon points="208,570 222,555 222,563 294,563 294,555 308,570 294,585 294,577 222,577 222,585" class="arch-block-arrow" data-links="target-electron ui-monaco" />
+    <polygon points="208,498 222,483 222,491 294,491 294,483 308,498 294,513 294,505 222,505 222,513" class="arch-block-arrow" data-links="target-electron ui-monaco" />
   </g>
 
   <!-- ══════════ Directional Edges ══════════ -->
@@ -314,25 +304,18 @@ function buildDiagramSvg(): string {
   </g>
 
   <!-- Left Targets -->
-  <g class="arch-node" data-node="target-static" tabindex="0" role="button" aria-label="Static Web App">
-    <rect x="32" y="266" width="170" height="96" rx="5" class="arch-box box-rose" />
-    <text x="117" y="302" class="arch-box-title">Static Web App</text>
-    <text x="117" y="320" class="arch-box-sub">GitHub Pages</text>
-    <text x="117" y="337" class="arch-box-sub">FS Access API</text>
-  </g>
-
   <g class="arch-node" data-node="target-dev" tabindex="0" role="button" aria-label="Vite Dev Server">
-    <rect x="32" y="394" width="170" height="96" rx="5" class="arch-box box-rose" />
-    <text x="117" y="430" class="arch-box-title">Vite Dev Server</text>
-    <text x="117" y="448" class="arch-box-sub">Local &amp; Tailnet</text>
-    <text x="117" y="465" class="arch-box-sub">Same-Origin Proxies</text>
+    <rect x="32" y="270" width="170" height="96" rx="5" class="arch-box box-rose" />
+    <text x="117" y="306" class="arch-box-title">Vite Dev Server</text>
+    <text x="117" y="324" class="arch-box-sub">Local &amp; Tailnet</text>
+    <text x="117" y="341" class="arch-box-sub">Same-Origin Proxies</text>
   </g>
 
   <g class="arch-node" data-node="target-electron" tabindex="0" role="button" aria-label="Electron Desktop">
-    <rect x="32" y="522" width="170" height="96" rx="5" class="arch-box box-rose" />
-    <text x="117" y="558" class="arch-box-title">Electron Desktop</text>
-    <text x="117" y="576" class="arch-box-sub">Loopback :17654</text>
-    <text x="117" y="593" class="arch-box-sub">Frameless Shell</text>
+    <rect x="32" y="450" width="170" height="96" rx="5" class="arch-box box-rose" />
+    <text x="117" y="486" class="arch-box-title">Electron Desktop</text>
+    <text x="117" y="504" class="arch-box-sub">Loopback :17654</text>
+    <text x="117" y="521" class="arch-box-sub">Frameless Shell</text>
   </g>
 
   <!-- Center UI Layer: Vertical Bar -->

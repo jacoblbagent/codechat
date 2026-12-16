@@ -3,7 +3,7 @@ import { hostFsPlugin } from './server/host-bridge'
 import { hostPty } from './server/terminal-bridge'
 
 /**
- * `base` must match the GitHub Pages project path (https://<user>.github.io/codechat/).
+ * Path prefix the app is served under (tailnet/dev/preview all use it).
  * Override with VITE_BASE=/ for a root-domain deploy.
  */
 // The browser talks to Ollama through the dev/preview server, not directly:

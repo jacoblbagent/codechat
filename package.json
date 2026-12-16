@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "description": "A VS Code-style browser IDE on Monaco with a toggleable right-side Ollama chat panel.",
-  "homepage": "https://jacoblbagent.github.io/codechat/",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
