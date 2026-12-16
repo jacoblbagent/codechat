@@ -388,6 +388,16 @@ export function renderTabs(): void {
     })
     els().tabs.appendChild(tabEl)
   }
+  if (tabState.activePath) {
+    const activeEl = els().tabs.querySelector<HTMLElement>('.tab.is-active')
+    if (activeEl) {
+      const strip = els().tabs
+      const stripRect = strip.getBoundingClientRect()
+      const tabRect = activeEl.getBoundingClientRect()
+      if (tabRect.left < stripRect.left) strip.scrollLeft -= stripRect.left - tabRect.left
+      else if (tabRect.right > stripRect.right) strip.scrollLeft += tabRect.right - stripRect.right
+    }
+  }
   if (tabState.activePath && isPreviewId(tabState.activePath)) refreshPreviewActive()
   updateTabSelectionBadge()
   deps!.scheduleSaveSession()
