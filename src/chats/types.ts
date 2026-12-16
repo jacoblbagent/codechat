@@ -28,6 +28,9 @@ export interface ChatDeps {
   openSettings: () => void
   runAgentTool: (name: string, argsJson: string) => Promise<AgentToolResult>
   fileExists: (path: string) => boolean
+  fileStat: (path: string) => { added: number; removed: number } | null
+  /** Uncommitted git stats for the given workspace paths (dev host only). */
+  gitStats?: (paths: string[]) => Promise<Record<string, { added: number; removed: number }>>
   openFile: (path: string, line?: number) => void
   listPaths: () => string[]
 }
@@ -101,6 +104,8 @@ export interface StoredSession {
   pinned?: ChatAttachment[] | ChatAttachment | null
   images?: ImageAttachment[]
   turns: StoredTurn[]
+  /** Files the agent rewrote during this chat, with cumulative +/- line counts. */
+  changedFiles?: Record<string, { added: number; removed: number }>
   updatedAt?: number
 }
 

@@ -89,16 +89,9 @@ export function createChatPanel(deps: ChatDeps) {
   }
 
   /* ── Files changed (this chat) ──────────────────────────────
-     Collapsed row above the input; opening it floats a window listing
-     each file the agent rewrote in this session with its +/- count. */
-  const filesChangedPop = document.createElement('div')
-  filesChangedPop.className = 'fc-pop is-hidden'
-  filesChangedPop.setAttribute('role', 'dialog')
-  filesChangedPop.setAttribute('aria-label', 'Files changed in this chat')
-  const filesChangedList = document.createElement('div')
-  filesChangedList.className = 'fc-list'
-  filesChangedPop.appendChild(filesChangedList)
-  document.body.appendChild(filesChangedPop)
+     Collapsed row above the input; opening it accordions the list open
+     under the row, inside the composer. */
+  const filesChangedList = elById('files-changed-list')
   let filesChangedOpen = false
 
   function splitPath(path: string): { base: string; dir: string } {
@@ -123,11 +116,50 @@ export function createChatPanel(deps: ChatDeps) {
     return statEl
   }
 
+  function trackedChangedFiles(session: ChatSession): Array<[string, { added: number; removed: number }]> {
+    return [...session.changedFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  }
+
+  let gitStatsCache: Map<string, { added: number; removed: number }> | null = null
+  let gitStatsLoading = false
+
+  function ensureGitStats(): void {
+    if (gitStatsCache || gitStatsLoading || !deps.gitStats) return
+    const paths = [...activeSession().changedFiles.keys()]
+    if (!paths.length) {
+      gitStatsCache = new Map()
+      return
+    }
+    gitStatsLoading = true
+    deps.gitStats(paths).then((map) => {
+      gitStatsCache = new Map(Object.entries(map ?? {}))
+      gitStatsLoading = false
+      if (filesChangedOpen) renderFilesChangedList()
+      renderFilesChanged()
+    }).catch(() => {
+      gitStatsLoading = false
+      gitStatsCache = new Map()
+    })
+  }
+
+  // Session stats win; fall back to git's uncommitted diff (dev host only),
+  // then to the live workspace diff (entries recorded as zero, e.g. from
+  // builds that never tracked counts).
+  function displayStat(path: string, stat: { added: number; removed: number }): { added: number; removed: number } {
+    if (stat.added > 0 || stat.removed > 0) return stat
+    const git = gitStatsCache?.get(path)
+    if (git && (git.added > 0 || git.removed > 0)) return git
+    const live = deps.fileStat(path)
+    return live && (live.added > 0 || live.removed > 0) ? live : stat
+  }
+
   function renderFilesChangedList(): void {
+    ensureGitStats()
     const session = activeSession()
     filesChangedList.replaceChildren()
-    const entries = [...session.changedFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+    const entries = trackedChangedFiles(session)
     for (const [path, stat] of entries) {
+      const shown = displayStat(path, stat)
       const { base, dir } = splitPath(path)
       const row = document.createElement('div')
       row.className = 'fc-row'
@@ -141,45 +173,34 @@ export function createChatPanel(deps: ChatDeps) {
       const dirEl = document.createElement('span')
       dirEl.className = 'fc-dir'
       dirEl.textContent = dir
-      row.append(icon, name, dirEl, statSpans(stat))
+      row.append(icon, name, dirEl, statSpans(shown))
+      row.addEventListener('click', () => {
+        deps.openFile(path)
+      })
       filesChangedList.appendChild(row)
     }
   }
 
-  function positionFilesChangedPop(): void {
-    const rect = el.filesChangedToggle.getBoundingClientRect()
-    const width = Math.min(360, Math.max(240, window.innerWidth - 24))
-    filesChangedPop.style.width = `${width}px`
-    filesChangedPop.style.top = 'auto'
-    filesChangedPop.style.bottom = `${window.innerHeight - rect.top + 6}px`
-    filesChangedPop.style.left = `${Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)}px`
-  }
-
-  function openFilesChangedPop(): void {
-    filesChangedOpen = true
-    filesChangedPop.classList.remove('is-hidden')
-    el.filesChangedToggle.setAttribute('aria-expanded', 'true')
-    el.filesChangedToggle.classList.add('is-open')
-    positionFilesChangedPop()
-    renderFilesChangedList()
-  }
-
-  function closeFilesChangedPop(): void {
-    filesChangedOpen = false
-    filesChangedPop.classList.add('is-hidden')
-    el.filesChangedToggle.setAttribute('aria-expanded', 'false')
-    el.filesChangedToggle.classList.remove('is-open')
+  function setFilesChangedOpen(open: boolean): void {
+    filesChangedOpen = open
+    filesChangedList.hidden = !open
+    el.filesChangedToggle.setAttribute('aria-expanded', String(open))
+    el.filesChangedToggle.classList.toggle('is-open', open)
+    if (open) renderFilesChangedList()
   }
 
   function renderFilesChanged(): void {
+    ensureGitStats()
     const session = activeSession()
     let added = 0
     let removed = 0
-    for (const stat of session.changedFiles.values()) {
-      added += stat.added
-      removed += stat.removed
+    const entries = trackedChangedFiles(session)
+    for (const [path, stat] of entries) {
+      const shown = displayStat(path, stat)
+      added += shown.added
+      removed += shown.removed
     }
-    const count = session.changedFiles.size
+    const count = entries.length
     el.filesChanged.hidden = count === 0
     el.filesChangedCount.textContent = String(count)
     el.filesChangedStat.replaceChildren()
@@ -193,13 +214,15 @@ export function createChatPanel(deps: ChatDeps) {
       removedSpan.textContent = `−${removed}`
       el.filesChangedStat.appendChild(removedSpan)
     }
-    if (count === 0) closeFilesChangedPop()
+    if (count === 0) setFilesChangedOpen(false)
     else if (filesChangedOpen) renderFilesChangedList()
   }
 
   function noteFileChanged(path: string, before: string, after: string): void {
     const session = activeSession()
+    gitStatsCache = null
     const stat = diffStat(before, after)
+    if (stat.added === 0 && stat.removed === 0) return
     const prev = session.changedFiles.get(path) ?? { added: 0, removed: 0 }
     session.changedFiles.set(path, { added: prev.added + stat.added, removed: prev.removed + stat.removed })
     renderFilesChanged()
@@ -207,27 +230,8 @@ export function createChatPanel(deps: ChatDeps) {
 
   el.filesChangedToggle.addEventListener('click', (event) => {
     event.preventDefault()
-    event.stopPropagation()
-    if (filesChangedOpen) closeFilesChangedPop()
-    else openFilesChangedPop()
+    setFilesChangedOpen(!filesChangedOpen)
   })
-  document.addEventListener('click', (event) => {
-    if (!filesChangedOpen) return
-    const target = event.target as Node
-    if (filesChangedPop.contains(target) || el.filesChangedToggle.contains(target)) return
-    closeFilesChangedPop()
-  })
-  document.addEventListener('keydown', (event) => {
-    if (filesChangedOpen && event.key === 'Escape') {
-      event.stopPropagation()
-      closeFilesChangedPop()
-      el.filesChangedToggle.focus()
-    }
-  })
-  window.addEventListener('resize', () => {
-    if (filesChangedOpen) positionFilesChangedPop()
-  })
-
 
   mentionPicker = createMentionPicker({
     input: el.input,
@@ -414,7 +418,7 @@ export function createChatPanel(deps: ChatDeps) {
     el.input.value = session.draft
     autoGrow()
     renderPins()
-    closeFilesChangedPop()
+    setFilesChangedOpen(false)
     renderFilesChanged()
     images.renderStrip(activeSession())
     syncComposer()
@@ -469,6 +473,24 @@ export function createChatPanel(deps: ChatDeps) {
     }
   }
 
+  function restoreChangedFiles(stored: Record<string, { added: number; removed: number }> | undefined): Map<string, { added: number; removed: number }> {
+    const result = new Map<string, { added: number; removed: number }>()
+    if (!stored || typeof stored !== 'object') {
+      return result
+    }
+    for (const [path, stat] of Object.entries(stored)) {
+      if (!path || !stat || (typeof stat.added !== 'number' && typeof stat.removed !== 'number')) {
+        continue
+      }
+      const added = typeof stat.added === 'number' && Number.isFinite(stat.added) ? Math.max(0, stat.added) : 0
+      const removed = typeof stat.removed === 'number' && Number.isFinite(stat.removed) ? Math.max(0, stat.removed) : 0
+      // Keep zero-count entries from before stats existed; the live workspace
+      // and git fallbacks at render time fill them in when possible.
+      result.set(path, { added, removed })
+    }
+    return result
+  }
+
   function loadSessions(parsed: StoredState): void {
     for (const session of sessions) session.root.remove()
     sessions = []
@@ -482,6 +504,7 @@ export function createChatPanel(deps: ChatDeps) {
         draft: typeof stored.draft === 'string' ? stored.draft : '',
         pinned: sanitizeAttachments(stored.pinned),
         tabPinned: stored.tabPinned === true,
+        changedFiles: restoreChangedFiles(stored.changedFiles),
         images: (Array.isArray(stored.images) ? stored.images : []).filter(
           (image): image is ImageAttachment =>
             !!image && typeof image.dataUrl === 'string' && typeof image.name === 'string',

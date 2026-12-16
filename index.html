@@ -486,14 +486,15 @@
             <div class="image-strip" id="image-strip" hidden></div>
 
             <!-- Files the agent rewrote in this chat. Collapsed to one row;
-                 opening it floats a window listing each file with its +/- count. -->
+                 opening it accordions the list open under the row. -->
             <div class="files-changed" id="files-changed" hidden>
-              <button class="files-changed-toggle" id="files-changed-toggle" type="button" aria-expanded="false" aria-haspopup="dialog" title="Files changed in this chat">
+              <button class="files-changed-toggle" id="files-changed-toggle" type="button" aria-expanded="false" aria-controls="files-changed-list" title="Files changed in this chat">
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6.5 8 9.5 11 6.5"/></svg>
                 <span class="files-changed-label">Files changed</span>
                 <span class="files-changed-count" id="files-changed-count"></span>
                 <span class="files-changed-stat" id="files-changed-stat"></span>
               </button>
+              <div class="fc-list" id="files-changed-list" role="region" aria-label="Files changed in this chat" hidden></div>
             </div>
 
             <textarea id="chat-input" class="chat-input" rows="1" placeholder="Ask about your code…" title="Enter to send · Shift+Enter for a newline · @ to reference a file" aria-label="Message"></textarea>

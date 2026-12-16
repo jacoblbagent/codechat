@@ -19,6 +19,8 @@ import { settingById, createSettingsState } from './settings'
 import { createSettingsJsonView } from './settings'
 import { createSettingsPage } from './settings'
 import { createWorkspace } from './workspace'
+import { diffStat } from './source-control'
+import { gitNumstat } from './host/bridge/git-stats'
 import { hostRootOf } from './host/bridge/host-fs'
 import { installHostUi } from './host/picker/host-ui'
 import { renderRecentFolders } from './host/picker/recents'
@@ -582,6 +584,14 @@ void import('./chats').then(({ createChatPanel }) => {
     fileExists: (refPath: string) => {
       const workspaceRef = wsRef(refPath)
       return workspaceRef !== null && workspace.get(workspaceRef) !== undefined
+    },
+    gitStats: (paths: string[]) => gitNumstat(workspace.roots, paths),
+    fileStat: (refPath: string) => {
+      const workspaceRef = wsRef(refPath)
+      if (!workspaceRef) return null
+      const file = workspace.get(workspaceRef)
+      if (!file || file.binary) return null
+      return diffStat(file.original, file.content)
     },
     openFile: (refPath: string, line?: number) => {
       const workspaceRef = wsRef(refPath)

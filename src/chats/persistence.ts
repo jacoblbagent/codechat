@@ -10,6 +10,7 @@ export function storedOf(session: ChatSession): Omit<StoredSession, 'updatedAt'>
     ...(session.tabPinned ? { tabPinned: true } : {}),
     pinned: session.pinned,
     images: session.images.length ? session.images : undefined,
+    ...(session.changedFiles.size ? { changedFiles: Object.fromEntries(session.changedFiles) } : {}),
     turns: session.turns
       .filter((turn) => turnText(turn).trim() || (turn.images?.length ?? 0) > 0 || (turn.attachments?.length ?? 0) > 0)
       .slice(-TURNS_KEPT)
@@ -64,7 +65,7 @@ function storedPinCount(stored: StoredSession): number {
 
 function withoutPristine(state: StoredState): StoredState {
   const sessions = state.sessions.filter(
-    (stored) => stored.turns.length > 0 || stored.draft.trim() !== '' || (stored.images?.length ?? 0) > 0 || storedPinCount(stored) > 0 || !/^New chat/.test(stored.title),
+    (stored) => stored.turns.length > 0 || stored.draft.trim() !== '' || (stored.images?.length ?? 0) > 0 || storedPinCount(stored) > 0 || Object.keys(stored.changedFiles ?? {}).length > 0 || !/^New chat/.test(stored.title),
   )
   if (sessions.length === state.sessions.length) return state
   const activeId = sessions.some((stored) => stored.id === state.activeId) ? state.activeId : sessions[0]?.id ?? ''
