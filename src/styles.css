@@ -18,7 +18,7 @@
   --bg-activity: #21252b;
   --bg-title: #21252b;
   --bg-tab-inactive: #21252b;
-  --bg-tab-active: #282c34;
+  --bg-tab-active: #252930;
   --bg-status: #21252b;
   --bg-input: #1b1f23;
   --bg-hover: #2c313a;
@@ -101,7 +101,7 @@
   --bg-activity: #eaeaeb;
   --bg-title: #eaeaeb;
   --bg-tab-inactive: #eaeaeb;
-  --bg-tab-active: #fafafa;
+  --bg-tab-active: #f5f5f6;
   --bg-status: #eaeaeb;
   --bg-input: #ffffff;
   --bg-hover: #dbdbdc;
@@ -718,7 +718,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .tab:hover { color: var(--fg); }
 .tab.is-active {
-  background: var(--bg); color: var(--fg-bright);
+  background: var(--bg-tab-active); color: var(--fg-bright);
   border-top-color: var(--blue);
 }
 .tab.is-selected { background: var(--bg-selected); color: var(--on-selected); }
